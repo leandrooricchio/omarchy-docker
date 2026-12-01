@@ -207,12 +207,19 @@ Panel {
   function hasCursorAt(index) { return root.cursorActive && root.selectedIndex === index }
   function takeCursor(index) { root.cursorActive = true; root.selectedIndex = index }
 
+  // Only a keyboard move may scroll the list to the cursor. Hover moves the
+  // cursor too, and if that scrolled, every wheel tick would slide a new row
+  // under the pointer, select it, and yank the list back — scrolling would
+  // fight itself and the panel would flicker in place.
+  property int scrollRequest: 0
+  function keyCursor(index) { root.takeCursor(index); root.scrollRequest++ }
+
   function moveCursor(delta) {
     var count = root.items.length
     if (count === 0) return
     var at = root.cursorActive ? root.selectedIndex : (delta > 0 ? -1 : 0)
     var next = ((at + delta) % count + count) % count
-    root.takeCursor(next)
+    root.keyCursor(next)
   }
 
   // Left and right walk the tree the way a file tree does: right opens a
@@ -225,7 +232,7 @@ Panel {
       if (delta < 0 && item.expanded) { root.setGroupExpanded(item.key, false); return }
     } else if (item && delta < 0 && item.group !== "") {
       var header = Model.groupIndexOf(root.items, item.group)
-      if (header >= 0) { root.takeCursor(header); return }
+      if (header >= 0) { root.keyCursor(header); return }
     }
     root.moveCursor(delta)
   }
@@ -310,7 +317,10 @@ Panel {
     foreground: root.foreground
     accent: Color.accent
 
-    onSelectedChanged: if (selected) scrollArea.ensureVisible(rowSurface)
+    Connections {
+      target: root
+      function onScrollRequestChanged() { if (rowSurface.selected) scrollArea.ensureVisible(rowSurface) }
+    }
 
     MouseArea {
       anchors.fill: parent
@@ -557,7 +567,12 @@ Panel {
             spacing: Style.spacing.sm
 
             Repeater {
-              model: root.items
+              // A count, not root.items: items is rebuilt on every list poll,
+              // and a fresh array makes the Repeater tear down and recreate
+              // every delegate — the panel blinks and the Flickable snaps back
+              // to the top. The delegates already read their entry out of
+              // root.items by index, so they just rebind.
+              model: root.items.length
 
               // One delegate draws either a group header or a container row;
               // the other half stays hidden, and a hidden item takes no room
