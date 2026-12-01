@@ -193,11 +193,11 @@ cmd_lifecycle() {
   [[ -n $name ]] || die "no-container"
 
   case "$action" in
-    stop)
+    stop | restart)
       [[ $timeout =~ ^[0-9]+$ ]] || timeout=$DEFAULT_STOP_TIMEOUT
-      docker_do "stop-failed" docker stop -t "$timeout" -- "$name"
+      docker_do "${action}-failed" docker "$action" -t "$timeout" -- "$name"
       ;;
-    start | restart | pause | unpause | kill)
+    start | pause | unpause | kill)
       docker_do "${action}-failed" docker "$action" -- "$name"
       ;;
     *)
@@ -422,8 +422,8 @@ main() {
   case "$cmd" in
     list) cmd_list ;;
     stats) cmd_stats ;;
-    stop) cmd_lifecycle stop "${1:-}" "${2:-}" ;;
-    start | restart | pause | unpause | kill) cmd_lifecycle "$cmd" "${1:-}" ;;
+    stop | restart) cmd_lifecycle "$cmd" "${1:-}" "${2:-}" ;;
+    start | pause | unpause | kill) cmd_lifecycle "$cmd" "${1:-}" ;;
     remove) cmd_remove "${1:-}" ;;
     group) cmd_group "${1:-}" "${2:-}" "${3:-}" ;;
     logs) cmd_logs "${1:-}" ;;

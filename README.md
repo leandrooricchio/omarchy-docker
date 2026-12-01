@@ -52,7 +52,7 @@ access to.
 ### Removing it
 
 ```bash
-omarchy plugin remove leandro.docker
+omarchy plugin remove io.github.leandrooricchio.docker
 ```
 
 That unloads the widget and deletes the plugin. Nothing is written outside
@@ -179,17 +179,17 @@ answer, `Enter` takes it, `Esc` cancels.
 Every action is scriptable, which is what makes it bindable to a key:
 
 ```bash
-omarchy-shell leandro.docker toggle             # open or close the popup
-omarchy-shell leandro.docker list                # a one-line summary, e.g. "3 running · 1 stopped"
-omarchy-shell leandro.docker refresh             # refresh the list now
-omarchy-shell leandro.docker start|stop|restart <name>
-omarchy-shell leandro.docker pause|unpause|kill <name>
-omarchy-shell leandro.docker startGroup|stopGroup|restartGroup <project>
-omarchy-shell leandro.docker editGroup <project>    # opens its compose files in your editor
-omarchy-shell leandro.docker openGroupFolder <project>  # opens their folder in Files
-omarchy-shell leandro.docker remove <name>       # opens the popup and asks — never deletes outright
-omarchy-shell leandro.docker logs <name>         # opens a terminal with the container's logs
-omarchy-shell leandro.docker shell <name>        # opens a terminal shell in the container
+omarchy-shell io.github.leandrooricchio.docker toggle             # open or close the popup
+omarchy-shell io.github.leandrooricchio.docker list                # a one-line summary, e.g. "3 running · 1 stopped"
+omarchy-shell io.github.leandrooricchio.docker refresh             # refresh the list now
+omarchy-shell io.github.leandrooricchio.docker start|stop|restart <name>
+omarchy-shell io.github.leandrooricchio.docker pause|unpause|kill <name>
+omarchy-shell io.github.leandrooricchio.docker startGroup|stopGroup|restartGroup <project>
+omarchy-shell io.github.leandrooricchio.docker editGroup <project>    # opens its compose files in your editor
+omarchy-shell io.github.leandrooricchio.docker openGroupFolder <project>  # opens their folder in Files
+omarchy-shell io.github.leandrooricchio.docker remove <name>       # opens the popup and asks — never deletes outright
+omarchy-shell io.github.leandrooricchio.docker logs <name>         # opens a terminal with the container's logs
+omarchy-shell io.github.leandrooricchio.docker shell <name>        # opens a terminal shell in the container
 ```
 
 `remove` never skips the confirmation dialog — it puts the popup on screen
@@ -199,7 +199,7 @@ can't delete a container without a second step either.
 In `~/.config/hypr/bindings.conf`:
 
 ```
-bindd = SUPER SHIFT, D, Docker, exec, omarchy-shell leandro.docker toggle
+bindd = SUPER SHIFT, D, Docker, exec, omarchy-shell io.github.leandrooricchio.docker toggle
 ```
 
 ## Settings
@@ -263,9 +263,9 @@ bin/omarchy-docker-ctl   every docker call, in one place
 something misbehaves — run it directly:
 
 ```bash
-~/.config/omarchy/plugins/leandro.docker/bin/omarchy-docker-ctl list
-~/.config/omarchy/plugins/leandro.docker/bin/omarchy-docker-ctl stats
-~/.config/omarchy/plugins/leandro.docker/bin/omarchy-docker-ctl group files <project>
+~/.config/omarchy/plugins/io.github.leandrooricchio.docker/bin/omarchy-docker-ctl list
+~/.config/omarchy/plugins/io.github.leandrooricchio.docker/bin/omarchy-docker-ctl stats
+~/.config/omarchy/plugins/io.github.leandrooricchio.docker/bin/omarchy-docker-ctl group files <project>
 ```
 
 `list` prints one line per container (name, image, state, status, compose
@@ -277,9 +277,9 @@ would open, one per line.
 ## Development
 
 ```bash
-ln -s "$PWD" ~/.config/omarchy/plugins/leandro.docker
+ln -s "$PWD" ~/.config/omarchy/plugins/io.github.leandrooricchio.docker
 omarchy-shell shell rescanPlugins
-omarchy plugin enable leandro.docker right
+omarchy plugin enable io.github.leandrooricchio.docker right
 ```
 
 Saving a file under `~/.config/omarchy/plugins/` usually reloads the plugin

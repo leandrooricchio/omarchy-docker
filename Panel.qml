@@ -2,12 +2,13 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "leandro.docker"
+  moduleName: "io.github.leandrooricchio.docker"
 
   property var anchorItem: null
   property var hostWidget: null
@@ -30,7 +31,7 @@ Panel {
   readonly property var totals: Model.totalStats(root.stats, root.statsNproc, root.statsMemTotalBytes)
   readonly property bool haveStats: root.totals.containerCount > 0
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.45)
   readonly property color faint: Qt.darker(foreground, 1.7)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
@@ -69,14 +70,14 @@ Panel {
   property bool cursorActive: false
 
   function colorForRow(row) {
-    if (Model.needsAttention(row)) return Color.urgent
-    if (row.running) return Color.accent
+    if (Model.needsAttention(row)) return Commons.Color.urgent
+    if (row.running) return Commons.Color.accent
     return root.faint
   }
 
   function colorForGroup(rows) {
-    if (Model.attentionCount(rows) > 0) return Color.urgent
-    for (var i = 0; i < rows.length; i++) if (rows[i].running) return Color.accent
+    if (Model.attentionCount(rows) > 0) return Commons.Color.urgent
+    for (var i = 0; i < rows.length; i++) if (rows[i].running) return Commons.Color.accent
     return root.faint
   }
 
@@ -316,7 +317,7 @@ Panel {
     hasCursor: selected
     current: activeRow
     foreground: root.foreground
-    accent: Color.accent
+    accent: Commons.Color.accent
 
     Connections {
       target: root
@@ -451,13 +452,13 @@ Panel {
         if (text === "f" || text === "F") { root.openSelectedFolder(); return }
         var row = root.selectedRow()
         if (!row || !root.hostWidget) return
-        if (text === "l" || text === "L") {
+        if (text === "L") {
           root.hostWidget.openLogs(row.name)
         } else if (text === "p" || text === "P") {
           var rules = Model.stateRules(row.state)
           if (rules.pause) root.hostWidget.pauseContainer(row.name)
           else if (rules.unpause) root.hostWidget.unpauseContainer(row.name)
-        } else if (text === "k" || text === "K") {
+        } else if (text === "K") {
           if (Model.stateRules(row.state).kill) root.hostWidget.killContainer(row.name)
         } else if (text === "o" || text === "O") {
           if (row.running && row.ports.length > 0) root.hostWidget.openPort(row.name, row.ports[0].host)
@@ -500,8 +501,8 @@ Panel {
                 textFormat: Text.PlainText
                 text: Model.GLYPH.docker
                 color: root.listError !== ""
-                  ? Color.urgent
-                  : (Model.attentionCount(root.rows) > 0 ? Color.urgent : root.foreground)
+                  ? Commons.Color.urgent
+                  : (Model.attentionCount(root.rows) > 0 ? Commons.Color.urgent : root.foreground)
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.display
               }
@@ -512,7 +513,7 @@ Panel {
                 iconText: "󰑐"
                 tooltipText: "Refresh now"
                 foreground: root.foreground
-                hoverColor: Color.accent
+                hoverColor: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onClicked: root.refresh()
               }
@@ -544,7 +545,7 @@ Panel {
             visible: text !== ""
             width: parent.width
             text: Model.errorText(root.actionError)
-            color: Color.urgent
+            color: Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
@@ -560,7 +561,7 @@ Panel {
 
           StateBanner {
             visible: root.listError !== ""
-            tone: Color.urgent
+            tone: Commons.Color.urgent
             glyph: "󰀦"
             title: Model.errorText(root.listError)
             detail: ""
@@ -677,7 +678,7 @@ Panel {
                         text: rowEntry.busy
                           ? Model.busyLabel(root.busyAction)
                           : Model.summary(rowEntry.groupRows) + (statLine !== "" ? " · " + statLine : "")
-                        color: Model.attentionCount(rowEntry.groupRows) > 0 ? Color.urgent : root.faint
+                        color: Model.attentionCount(rowEntry.groupRows) > 0 ? Commons.Color.urgent : root.faint
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
                         elide: Text.ElideRight
@@ -699,7 +700,7 @@ Panel {
                           iconText: modelData.icon
                           tooltipText: modelData.tooltip
                           foreground: root.foreground
-                          hoverColor: modelData.urgent ? Color.urgent : Color.accent
+                          hoverColor: modelData.urgent ? Commons.Color.urgent : Commons.Color.accent
                           fontFamily: root.fontFamily
                           onClicked: root.groupAction(modelData.id, rowEntry.groupKey, rowEntry.groupRows)
                         }
@@ -772,7 +773,7 @@ Panel {
                         text: rowEntry.busy
                           ? Model.busyLabel(root.busyAction)
                           : (Model.statusText(rowEntry.row) + (Model.rowStatLine(rowEntry.row, rowEntry.stat) !== "" ? " · " + Model.rowStatLine(rowEntry.row, rowEntry.stat) : ""))
-                        color: Model.needsAttention(rowEntry.row) ? Color.urgent : root.faint
+                        color: Model.needsAttention(rowEntry.row) ? Commons.Color.urgent : root.faint
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
                         elide: Text.ElideRight
@@ -794,7 +795,7 @@ Panel {
                           iconText: modelData.icon
                           tooltipText: modelData.tooltip
                           foreground: root.foreground
-                          hoverColor: modelData.urgent ? Color.urgent : Color.accent
+                          hoverColor: modelData.urgent ? Commons.Color.urgent : Commons.Color.accent
                           fontFamily: root.fontFamily
                           onClicked: root.primaryAction(modelData.id, rowEntry.row.name)
                         }
@@ -827,7 +828,7 @@ Panel {
                     width: parent.width
                     visible: text !== ""
                     text: Model.expandedMeta(rowEntry.row)
-                    color: Model.needsAttention(rowEntry.row) ? Color.urgent : root.dim
+                    color: Model.needsAttention(rowEntry.row) ? Commons.Color.urgent : root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     wrapMode: Text.WordWrap
@@ -859,7 +860,7 @@ Panel {
                         iconText: modelData.icon
                         tooltipText: modelData.label
                         foreground: root.foreground
-                        hoverColor: modelData.urgent ? Color.urgent : Color.accent
+                        hoverColor: modelData.urgent ? Commons.Color.urgent : Commons.Color.accent
                         fontFamily: root.fontFamily
                         onClicked: root.menuAction(modelData, rowEntry.row.name)
                       }

@@ -2,7 +2,7 @@
 
 ## 2.0.0 - 2026-12-01
 
-- Now its own plugin: the id is `leandro.docker` (was
+- Now its own plugin: the id is `io.github.leandrooricchio.docker` (was
   `io.github.majkelll.omarchy-docker`), so the IPC target and the plugin
   folder name change with it. Remove the old plugin before adding this one.
 - The panel no longer blinks and jumps to the top on every refresh, and

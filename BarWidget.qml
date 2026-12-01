@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -14,7 +15,7 @@ import "Model.js" as Model
 // omarchy-keymaps' BarWidget does it.
 BarWidget {
   id: root
-  moduleName: "leandro.docker"
+  moduleName: "io.github.leandrooricchio.docker"
 
   readonly property string ctlPath: String(Qt.resolvedUrl("bin/omarchy-docker-ctl")).replace(/^file:\/\//, "")
 
@@ -153,7 +154,7 @@ BarWidget {
 
   function start(name) { return root.runAction("start", name) }
   function stop(name) { return root.runAction("stop", name, root.stopTimeoutSec) }
-  function restart(name) { return root.runAction("restart", name) }
+  function restart(name) { return root.runAction("restart", name, root.stopTimeoutSec) }
   function pauseContainer(name) { return root.runAction("pause", name) }
   function unpauseContainer(name) { return root.runAction("unpause", name) }
   function killContainer(name) { return root.runAction("kill", name) }
@@ -289,8 +290,8 @@ BarWidget {
   implicitHeight: button.implicitHeight
 
   IpcHandler {
-    target: "leandro.docker"
-    function list(): string { return Model.summary(root.rows) }
+    target: "io.github.leandrooricchio.docker"
+    function list(): string { return root.tooltip }
     function refresh(): void { root.refreshList() }
     function open(): void { root.open() }
     function close(): void { root.close() }

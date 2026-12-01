@@ -315,7 +315,7 @@ function rowMenuActions(row) {
   // the entry is offered only while the container is actually running.
   var ports = Array.isArray(row.ports) ? row.ports : []
   for (var i = 0; row.running && i < ports.length && i < 8; i++) {
-    items.push({ id: "open", icon: GLYPH.web, label: "Open 127.0.0.1:" + ports[i].host, arg: String(ports[i].host) })
+    items.push({ id: "open", icon: GLYPH.web, label: "Open port " + ports[i].host, arg: String(ports[i].host) })
   }
 
   return items
