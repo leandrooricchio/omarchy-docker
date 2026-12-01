@@ -166,6 +166,12 @@ Panel {
       strings.t("confirm.downButton", "Down"))
   }
 
+  function askUpdate(project) {
+    root.askConfirm("update", project,
+      Model.fill(strings.t("confirm.update", "Update %1? New images are pulled and every container whose image or definition changed is recreated from the compose files."), project),
+      strings.t("confirm.updateButton", "Update"))
+  }
+
   function askPrune(entry) {
     if (!entry || !entry.prunable) return
     root.askConfirm("prune", entry.kind, Model.pruneMessage(entry.kind, entry.reclaimable, root.tr), strings.t("confirm.pruneButton", "Clean up"))
@@ -178,6 +184,7 @@ Panel {
     if (target === "" || !root.hostWidget) return
     if (kind === "remove") root.hostWidget.removeContainer(target)
     else if (kind === "down") root.hostWidget.downGroup(target)
+    else if (kind === "update") root.hostWidget.updateGroup(target)
     else if (kind === "prune") root.hostWidget.prune(target)
   }
 
@@ -257,7 +264,7 @@ Panel {
       else if (id === "start") root.hostWidget.startGroup(key)
       else if (id === "stop") root.hostWidget.stopGroup(key)
       else if (id === "restart") root.hostWidget.restartGroup(key)
-      else if (id === "update") root.hostWidget.updateGroup(key)
+      else if (id === "update") root.askUpdate(key)
       else if (id === "down") root.askDown(key)
       return
     }
@@ -1141,7 +1148,7 @@ Panel {
                     width: parent.width
                     text: Model.fill(strings.t("panel.diskCounts", "%1 total · %2 in use"),
                         Commons.I18n.formatNumber(diskEntry.entry.total, 0), Commons.I18n.formatNumber(diskEntry.entry.active, 0)) +
-                      (diskEntry.entry.reclaimableBytes > 0 ? " · " + Model.fill(strings.t("panel.diskReclaimable", "%1 reclaimable"), diskEntry.entry.reclaimable) : "") +
+                      (diskEntry.entry.reclaimableBytes > 0 ? " · " + Model.fill(strings.t("panel.diskUnused", "%1 not in use"), diskEntry.entry.reclaimable) : "") +
                       (diskEntry.entry.prunable ? "" : " · " + strings.t("panel.diskKept", "kept, never cleaned here"))
                     color: root.faint
                     font.family: root.fontFamily
@@ -1155,7 +1162,7 @@ Panel {
                   anchors.right: parent.right
                   anchors.rightMargin: Style.spacing.rowPaddingX
                   anchors.verticalCenter: parent.verticalCenter
-                  visible: diskEntry.entry.prunable && diskEntry.entry.reclaimableBytes > 0 && root.busyAction === ""
+                  visible: diskEntry.entry.prunable && diskEntry.entry.total > 0 && root.busyAction === ""
                   iconText: Model.GLYPH.prune
                   tooltipText: Model.fill(strings.t("panel.diskClean", "Clean up: %1…"), Model.diskLabel(diskEntry.entry.kind, root.tr))
                   foreground: root.foreground

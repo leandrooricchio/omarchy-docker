@@ -602,9 +602,9 @@ function diskLabel(kind, tr) {
 function pruneMessage(kind, reclaimable, tr) {
   var free = reclaimable ? " " + fill(T(tr, "prune.frees", "Frees about %1."), reclaimable) : ""
   switch (kind) {
-    case "images": return T(tr, "prune.images", "Remove every image no container uses? They can be pulled again.") + free
+    case "images": return T(tr, "prune.images", "Remove dangling images, the untagged layers nothing refers to? Images you pulled or built are kept.")
     case "containers": return T(tr, "prune.containers", "Remove every stopped container? Their images and volumes are kept.") + free
-    case "buildcache": return T(tr, "prune.buildcache", "Clear the build cache? The next build starts from scratch.") + free
+    case "buildcache": return T(tr, "prune.buildcache", "Remove dangling build cache? Cache a build can still reuse is kept.")
     default: return ""
   }
 }

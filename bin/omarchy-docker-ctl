@@ -64,6 +64,29 @@ diagnose_unreachable() {
 # first line of stderr — "port is already allocated" tells a person more than
 # a generic "could not start it" ever could. Falls back to $1 only when
 # docker had nothing to say.
+# Notes that the panel itself acted on a container or project, so a
+# notification about it in the next two minutes is the user's own doing.
+# Shared through the runtime directory because every monitor's bar polls on
+# its own and only one of them took the action.
+notify_dir() {
+  local dir="${XDG_RUNTIME_DIR:-/tmp}/omarchy-docker-notified"
+  mkdir -p -m 700 "$dir/acted" 2>/dev/null
+  printf '%s' "$dir"
+}
+
+mark_acted() {
+  local key
+  key=$(printf '%s' "$1" | sha1sum | cut -c1-40)
+  touch "$(notify_dir)/acted/$key" 2>/dev/null
+  return 0
+}
+
+recently_acted() {
+  local key
+  key=$(printf '%s' "$1" | sha1sum | cut -c1-40)
+  [[ -n $(find "$(notify_dir)/acted/$key" -mmin -2 2>/dev/null) ]]
+}
+
 docker_do() {
   local fallback=$1
   shift
@@ -191,6 +214,7 @@ cmd_lifecycle() {
   local action=$1 name=$2 timeout=${3:-}
   require_docker
   [[ -n $name ]] || die "no-container"
+  mark_acted "$name"
 
   case "$action" in
     stop | restart)
@@ -220,6 +244,7 @@ cmd_group() {
   require_docker
   # compose's own rule for a project name; anything else never came from it
   [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "no-project"
+  case "$action" in files | edit | folder) ;; *) mark_acted "project:$project" ;; esac
 
   # Reading and opening the compose files, or the folder they are in, needs
   # neither compose nor a working directory.
@@ -383,6 +408,7 @@ cmd_remove() {
   state=$(container_state "$name")
   [[ -n $state ]] || die "no-such-container"
   [[ $REMOVABLE_STATES == *" $state "* ]] || die "not-removable:$state"
+  mark_acted "$name"
 
   docker_do "remove-failed" docker rm -- "$name"
 }
@@ -484,17 +510,18 @@ cmd_df() {
   done <<<"$raw"
 }
 
-# What the Disk section's buttons remove. Images and build cache can be
-# pulled or rebuilt again, stopped containers are what the list already
-# offers to remove one by one. Volumes are not on the list: they hold data
-# nothing can bring back.
+# What the Disk section's buttons remove, and only the safe half of each:
+# dangling images (untagged layers nothing refers to, never an image you
+# pulled), stopped containers (what the list already offers to remove one
+# by one), and dangling build cache. Volumes are not on the list: they hold
+# data nothing can bring back.
 cmd_prune() {
   local kind=$1
   require_docker
   case "$kind" in
-    images) docker_do "prune-failed" docker image prune -a -f ;;
+    images) docker_do "prune-failed" docker image prune -f ;;
     containers) docker_do "prune-failed" docker container prune -f ;;
-    buildcache) docker_do "prune-failed" docker builder prune -a -f ;;
+    buildcache) docker_do "prune-failed" docker builder prune -f ;;
     *) die "no-prune-kind" ;;
   esac
 }
@@ -507,13 +534,17 @@ cmd_prune() {
 # live in the runtime directory, which is memory, and expire after ten
 # minutes so the same container failing again later notifies again.
 cmd_notify() {
-  local key=$1 title=$2 body=$3
+  local key=$1 title=$2 body=$3 name=${4:-} project=${5:-}
   [[ -n $key && -n $title ]] || die "no-notification"
   command -v notify-send >/dev/null 2>&1 || die "notify-missing"
+  # whichever bar took the action, every bar knows about it
+  [[ -n $name ]] && recently_acted "$name" && return 0
+  [[ -n $project ]] && recently_acted "project:$project" && return 0
 
-  local dir="${XDG_RUNTIME_DIR:-/tmp}/omarchy-docker-notified"
-  mkdir -p -m 700 "$dir" || die "notify-failed"
-  find "$dir" -mindepth 1 -maxdepth 1 -mmin +10 -exec rmdir {} + 2>/dev/null
+  local dir
+  dir=$(notify_dir)
+  find "$dir" -mindepth 1 -maxdepth 1 -name '[0-9a-f]*' -mmin +10 -exec rmdir {} + 2>/dev/null
+  find "$dir/acted" -mindepth 1 -mmin +5 -delete 2>/dev/null
   local marker
   marker=$(printf '%s' "$key" | sha1sum | cut -c1-40)
   mkdir "$dir/$marker" 2>/dev/null || return 0
@@ -535,7 +566,7 @@ main() {
     remove) cmd_remove "${1:-}" ;;
     group) cmd_group "${1:-}" "${2:-}" "${3:-}" ;;
     df) cmd_df ;;
-    notify) cmd_notify "${1:-}" "${2:-}" "${3:-}" ;;
+    notify) cmd_notify "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
     prune) cmd_prune "${1:-}" ;;
     logs) cmd_logs "${1:-}" ;;
     shell) cmd_shell "${1:-}" ;;

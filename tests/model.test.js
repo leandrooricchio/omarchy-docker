@@ -332,7 +332,8 @@ assert.strictEqual(disk[0].reclaimable, "3.2GB")
 assert.ok(disk[0].reclaimableBytes > 3e9)
 assert.strictEqual(disk[1].prunable, false)
 assert.strictEqual(disk[2].reclaimableBytes, 0)
-assert.ok(Model.pruneMessage("images", "3.2GB").includes("3.2GB"))
+assert.ok(Model.pruneMessage("containers", "151MB").includes("151MB"))
+assert.ok(!Model.pruneMessage("images", "3.2GB").includes("3.2GB"))
 assert.strictEqual(Model.pruneMessage("volumes", "1GB"), "")
 
 // notifications: only what went newly wrong, never what the panel did itself

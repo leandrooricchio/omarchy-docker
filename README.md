@@ -26,10 +26,10 @@ icon, one popup, the docker commands you'd otherwise be typing by hand.
 - **Live CPU and RAM, always on.** Every active row shows its own usage; the
   panel's top line shows Docker's total normalized against the whole
   machine, so the number means "how much of this machine Docker is using".
-- **Disk use, and a way to get it back.** A Disk section shows what images,
-  containers, volumes and build cache take, and cleans up unused images,
-  stopped containers and build cache behind a confirmation. Volumes are
-  shown, never pruned.
+- **Disk use, and a safe way to get some back.** A Disk section shows what
+  images, containers, volumes and build cache take, and removes dangling
+  images, stopped containers and dangling build cache behind a
+  confirmation. Volumes are shown, never pruned.
 - **Told when something breaks.** A desktop notification when a container
   turns unhealthy, dies, starts a restart loop, or exits with an error code
   — even while the popup is closed, never for something you just stopped.
@@ -132,8 +132,12 @@ An open project adds a row of its own:
 |---|---|
 | **✎ Edit** | open the compose files compose recorded for the project — the `com.docker.compose.project.config_files` label, base file and overlays together — in Omarchy's editor (`omarchy-launch-editor`; `xdg-open` opens the base file alone) |
 | **📁 Folder** | open the folder of the base compose file in Files (Nautilus, else `xdg-open`) — the project's folder on this machine, opened as you |
-| **Update** | pull new images and recreate what changed: `docker compose pull` then `up -d`, with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus any `--env-file` it was brought up with that still exists |
+| **Update** | after a confirmation, pull new images and recreate what changed: `docker compose pull` then `up -d`, with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus any `--env-file` it was brought up with that still exists. Services with only a `build:` are left to `up`. |
 | **Down** | `docker compose -p <project> down`, behind a confirmation: containers and networks go, volumes and images stay — never `-v` |
+
+Update runs with the panel's environment, not the shell you ran `up` from:
+variables you exported by hand, or `--profile` flags, aren't there, so a
+project that depends on them is better updated from its own terminal.
 
 Edit, Folder and Update only use absolute paths to files that still exist.
 A project brought up by something other than `docker compose` (the
@@ -154,15 +158,19 @@ usual keys work on what's left; `Esc` clears the search, and a second
 Click **Disk** at the bottom of the popup, or press `g`. It runs `docker
 system df` — slow on a big host, so only while the section is open — and
 shows, for images, containers, volumes and build cache, how much they take,
-how many are in use, and how much could be reclaimed. The clean-up button,
-behind a confirmation that says how much it frees, runs:
+how many are in use, and how much of it nothing is using right now. The
+clean-up button asks first, then runs only the safe half of each prune:
 
 | Kind | Command |
 |---|---|
-| Images | `docker image prune -a -f` — every image no container uses; they can be pulled again |
+| Images | `docker image prune -f` — dangling images only, the untagged layers nothing refers to; an image you pulled or built stays even if no container uses it |
 | Containers | `docker container prune -f` — every stopped container; images and volumes are kept |
-| Build cache | `docker builder prune -a -f` |
+| Build cache | `docker builder prune -f` — dangling cache only; cache a build can still reuse stays |
 | Volumes | nothing: volumes hold data nothing can bring back, so they are shown and never pruned here |
+
+The "not in use" figure is docker's own and counts every unused image; the
+button frees less than that on purpose. `docker image prune -a` from a
+terminal is the way to clear the rest.
 
 ## Notifications
 
@@ -256,7 +264,8 @@ omarchy-shell io.github.leandrooricchio.docker shell <name>       # opens a term
 ```
 
 Actions answer `ok`, or `busy` while another action is still running —
-one runs at a time. `remove` and `downGroup` never skip the confirmation
+one runs at a time. `updateGroup`, `upGroup` and `pullGroup` run straight
+away, for scripts. `remove` and `downGroup` never skip the confirmation
 dialog: they put the popup on screen and ask, exactly like a click, so a
 keybinding can't delete anything without a second step either.
 
@@ -312,15 +321,18 @@ Set these on the widget's entry in `~/.config/omarchy/shell.json`.
   and rows before it's parsed, in the helper script and again in `Model.js`.
 - **Destructive actions are narrow and confirmed.** Remove is a plain
   `docker rm` for `created`, `exited` or `dead` containers only; Down never
-  removes volumes; clean-up never touches volumes. Each asks first, in a
-  dialog that starts on Cancel — over IPC too.
+  removes volumes; clean-up removes only dangling images and cache and
+  stopped containers, never volumes. Each asks first in the panel, in a
+  dialog that starts on Cancel, and `remove` and `downGroup` ask over IPC
+  too.
 - **Edit, Folder and Update only use what compose recorded.** Those labels
   are free-form text anyone can set, so only absolute paths to existing
   regular files and folders are used — as arguments, never through a shell.
 - **Nothing written to disk.** The panel keeps its state in memory. The one
-  thing it writes is a small marker per notification under
-  `$XDG_RUNTIME_DIR` (memory, cleared at logout) so several bars notify
-  once; markers expire after ten minutes.
+  thing it writes is small marker files under `$XDG_RUNTIME_DIR` (memory,
+  cleared at logout): one per notification sent and one per container or
+  project the panel acted on, so every monitor's bar notifies once and none
+  of them about your own Stop. Markers expire within ten minutes.
 - **Nothing fetched by the plugin itself.** No telemetry. Every action is a
   local `docker` call, or a terminal, editor, file manager, browser or
   notification launch. Update makes docker pull images from their

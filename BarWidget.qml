@@ -150,7 +150,7 @@ BarWidget {
       // through the helper, which lets one bar per change through: every
       // monitor has its own bar polling docker and seeing the same change
       Quickshell.execDetached([root.ctlPath, "notify", changes[i].name + "|" + changes[i].reason,
-        title, Model.notificationText(changes[i], root.tr)])
+        title, Model.notificationText(changes[i], root.tr), changes[i].name, changes[i].project])
     }
   }
 

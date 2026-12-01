@@ -10,12 +10,13 @@ change with it. Remove the old plugin before adding this one.
   open, `Esc` clears and then closes.
 - An open project gets Edit, Folder, Update and Down. Update runs `compose
   pull` and `up -d` with the recorded compose files, project folder and env
-  files; Down runs `compose down` without `-v`, behind a confirmation. Keys
+  files, after a confirmation; Down runs `compose down` without `-v`, behind
+  a confirmation. Keys
   `U` and `D`; IPC `updateGroup`, `upGroup`, `pullGroup`, `downGroup` (which
   asks first). Helper: `group up|pull|update|down`.
-- Disk section (`g`): `docker system df` per kind, with clean-up for unused
-  images, stopped containers and build cache behind a confirmation. Volumes
-  are shown, never pruned. Helper: `df`, `prune`.
+- Disk section (`g`): `docker system df` per kind, with clean-up for
+  dangling images, stopped containers and dangling build cache behind a
+  confirmation. Volumes are shown, never pruned. Helper: `df`, `prune`.
 - Notifications when a container turns unhealthy, dies, starts a restart
   loop or exits with an error code, never for what the panel just did, once
   per change however many bars there are. Setting `notifications`.
