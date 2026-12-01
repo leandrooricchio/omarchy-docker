@@ -63,6 +63,15 @@ jobs:
           ./bin/omarchy-docker-ctl remove omarchy-docker-ci
           docker ps -a --filter name=omarchy-docker-ci --format '{{.Names}}' | grep -q . && exit 1 || true
 
+      - name: Helper reports disk use and refuses to prune volumes
+        run: |
+          df_out=$(./bin/omarchy-docker-ctl df)
+          echo "$df_out"
+          grep -qP '^images\x1f\d+\x1f\d+\x1f' <<<"$df_out"
+          grep -qP '^volumes\x1f' <<<"$df_out"
+          [[ $(./bin/omarchy-docker-ctl prune volumes 2>&1) == "no-prune-kind" ]]
+          ./bin/omarchy-docker-ctl prune buildcache
+
       # Project actions find the project by label alone: the compose file
       # lives in a directory the helper never runs from, and a decoy compose
       # file plus COMPOSE_FILE in the caller's environment must both be
@@ -103,6 +112,14 @@ jobs:
           PATH="$fake:$PATH" ./bin/omarchy-docker-ctl group folder odc-ci
           for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $fake/opened ]] && break; sleep 0.5; done
           [[ $(cat "$fake/opened") == "--new-window"$'\n'"$proj" ]]
+
+          # update pulls and recreates from the recorded files and folder;
+          # down removes the containers and keeps volumes
+          ./bin/omarchy-docker-ctl group update odc-ci
+          [[ $(states) == "db=running web=running " ]]
+          ./bin/omarchy-docker-ctl group down odc-ci 1
+          [[ -z $(docker ps -a --filter label=com.docker.compose.project=odc-ci -q) ]]
+          docker compose -p odc-ci -f "$proj/compose.yaml" up -d
 
           # a name compose itself would never produce is refused before compose runs
           [[ $(./bin/omarchy-docker-ctl group stop 'Bad;name' 2>&1) == "no-project" ]]

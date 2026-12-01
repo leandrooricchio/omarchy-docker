@@ -35,6 +35,22 @@ BarWidget {
   // confirmation a click on the row's Remove button already goes through —
   // the panel watches this and puts the dialog on screen itself.
   property string pendingRemove: ""
+  // The same for `downGroup`: taking a project down asks first, always.
+  property string pendingDown: ""
+
+  // Docker's disk use, read only while the panel's Disk section is open.
+  property var disk: []
+  property bool diskLoading: false
+  property string diskError: ""
+
+  // The rows of the previous list poll, for spotting what went newly wrong;
+  // null until the first poll, so starting the shell never notifies about
+  // whatever was already broken.
+  property var lastRows: null
+  // Containers (by name) and projects ("project:<name>") the panel acted on
+  // recently, with when to stop ignoring them: a Stop click must not come
+  // back as a notification.
+  property var actedOn: ({})
 
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
   readonly property int attentionCount: Model.attentionCount(root.rows)
@@ -43,6 +59,7 @@ BarWidget {
   readonly property int statsRefreshSec: Math.max(5, Number(root.setting("statsRefreshSec", 10)) || 10)
   readonly property int stopTimeoutSec: Math.max(1, Number(root.setting("stopTimeoutSec", 10)) || 10)
   readonly property bool groupByProject: root.setting("groupByProject", true) !== false
+  readonly property bool notificationsEnabled: root.setting("notifications", true) !== false
 
   readonly property string tooltip: root.listError !== ""
     ? Model.errorText(root.listError)
@@ -53,7 +70,8 @@ BarWidget {
   // assumed present.
   readonly property var mirroredProperties: ["bar", "settings", "rows", "stats",
     "statsNproc", "statsMemTotalBytes", "listError", "listTruncatedAt", "actionError",
-    "busyAction", "busyName", "busyGroup", "groupByProject", "pendingRemove"]
+    "busyAction", "busyName", "busyGroup", "groupByProject", "pendingRemove", "pendingDown",
+    "disk", "diskLoading", "diskError"]
 
   function injectPanel() {
     var target = panelLoader.item
@@ -87,10 +105,76 @@ BarWidget {
       root.rows = []
     } else {
       root.listError = ""
-      root.rows = Model.parseList(text)
+      var rows = Model.parseList(text)
+      root.notifyChanges(rows)
+      root.rows = rows
       root.listTruncatedAt = Model.listTruncatedAt(text)
     }
     root.injectPanel()
+  }
+
+  // ---------------------------------------------------------- notifications
+
+  function markActedOn(key) {
+    var next = {}
+    var now = Date.now()
+    for (var k in root.actedOn) if (root.actedOn[k] > now) next[k] = root.actedOn[k]
+    // long enough for a slow stop and the next closed-popup poll after it
+    next[key] = now + 120000
+    root.actedOn = next
+  }
+
+  function activeSkips() {
+    var skip = {}
+    var now = Date.now()
+    for (var k in root.actedOn) if (root.actedOn[k] > now) skip[k] = true
+    return skip
+  }
+
+  function notifyChanges(rows) {
+    var previous = root.lastRows
+    root.lastRows = rows
+    if (previous === null || !root.notificationsEnabled) return
+    var changes = Model.attentionChanges(previous, rows, root.activeSkips())
+    for (var i = 0; i < changes.length; i++) {
+      var title = changes[i].project ? changes[i].name + " (" + changes[i].project + ")" : changes[i].name
+      // through the helper, which lets one bar per change through: every
+      // monitor has its own bar polling docker and seeing the same change
+      Quickshell.execDetached([root.ctlPath, "notify", changes[i].name + "|" + changes[i].reason,
+        title, Model.notificationText(changes[i])])
+    }
+  }
+
+  // --------------------------------------------------------------- disk use
+
+  function refreshDisk() {
+    if (diskProc.running) return
+    root.diskLoading = true
+    root.injectPanel()
+    diskProc.command = [root.ctlPath, "df"]
+    diskProc.running = true
+  }
+
+  function applyDisk(text, code) {
+    root.diskLoading = false
+    if (code !== 0) {
+      root.diskError = Model.clean(text) || "df-failed"
+    } else {
+      root.diskError = ""
+      root.disk = Model.parseDisk(text)
+    }
+    root.injectPanel()
+  }
+
+  // The same single slot as every other action; the list and the disk
+  // figures are read again once it is done.
+  function prune(kind) {
+    if (root.busyAction !== "") return "busy"
+    root.busyAction = "prune"
+    root.injectPanel()
+    actionProc.command = [root.ctlPath, "prune", kind]
+    actionProc.running = true
+    return "ok"
   }
 
   function applyStats(text, code) {
@@ -111,6 +195,7 @@ BarWidget {
     if (root.busyAction !== "") return "busy"
     root.busyAction = action
     root.busyName = name
+    root.markActedOn(name)
     root.injectPanel()
     var args = [root.ctlPath, action, name]
     if (extraArg !== undefined) args.push(String(extraArg))
@@ -125,9 +210,10 @@ BarWidget {
     if (root.busyAction !== "") return "busy"
     root.busyAction = action
     root.busyGroup = project
+    root.markActedOn("project:" + project)
     root.injectPanel()
     var args = [root.ctlPath, "group", action, project]
-    if (action !== "start") args.push(String(root.stopTimeoutSec))
+    if (action === "stop" || action === "restart" || action === "down") args.push(String(root.stopTimeoutSec))
     actionProc.command = args
     actionProc.running = true
     return "ok"
@@ -151,6 +237,21 @@ BarWidget {
   function startGroup(project) { return root.runGroupAction("start", project) }
   function stopGroup(project) { return root.runGroupAction("stop", project) }
   function restartGroup(project) { return root.runGroupAction("restart", project) }
+  function updateGroup(project) { return root.runGroupAction("update", project) }
+  function upGroup(project) { return root.runGroupAction("up", project) }
+  function pullGroup(project) { return root.runGroupAction("pull", project) }
+  function downGroup(project) { return root.runGroupAction("down", project) }
+
+  function clearPendingDown() {
+    root.pendingDown = ""
+    root.injectPanel()
+  }
+
+  function requestDown(project) {
+    root.pendingDown = project
+    root.injectPanel()
+    root.open()
+  }
 
   function start(name) { return root.runAction("start", name) }
   function stop(name) { return root.runAction("stop", name, root.stopTimeoutSec) }
@@ -234,6 +335,19 @@ BarWidget {
   }
 
   Process {
+    id: diskProc
+    property string outText: ""
+    property string errText: ""
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: diskProc.outText = text }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: diskProc.errText = text }
+    onExited: function(code) {
+      root.applyDisk(code === 0 ? diskProc.outText : diskProc.errText, code)
+      diskProc.outText = ""
+      diskProc.errText = ""
+    }
+  }
+
+  Process {
     id: statsProc
     property string outText: ""
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: statsProc.outText = text }
@@ -250,6 +364,7 @@ BarWidget {
     stderr: StdioCollector { waitForEnd: true; onStreamFinished: actionProc.stderrText = text }
     onExited: function(code) {
       var fallback = (root.busyGroup !== "" ? "group-" : "") + root.busyAction + "-failed"
+      var pruned = root.busyAction === "prune"
       root.actionError = code === 0 ? "" : (Model.clean(actionProc.stderrText) || fallback)
       root.busyAction = ""
       root.busyName = ""
@@ -257,6 +372,7 @@ BarWidget {
       actionProc.stderrText = ""
       root.injectPanel()
       root.refreshList()
+      if (pruned) root.refreshDisk()
     }
   }
 
@@ -308,6 +424,13 @@ BarWidget {
     function startGroup(project: string): string { return root.startGroup(project) }
     function stopGroup(project: string): string { return root.stopGroup(project) }
     function restartGroup(project: string): string { return root.restartGroup(project) }
+    // Pull new images and recreate what changed (compose pull + up -d), or
+    // just one half of that.
+    function updateGroup(project: string): string { return root.updateGroup(project) }
+    function upGroup(project: string): string { return root.upGroup(project) }
+    function pullGroup(project: string): string { return root.pullGroup(project) }
+    // Like remove: puts the confirmation on screen, never acts outright.
+    function downGroup(project: string): void { root.requestDown(project) }
     // Opens the project's compose files in the default editor.
     function editGroup(project: string): string { return root.editGroup(project) }
     // Opens the folder the project's compose file is in, in the file manager.

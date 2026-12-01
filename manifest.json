@@ -26,7 +26,8 @@
       "listRefreshSec": 5,
       "statsRefreshSec": 10,
       "stopTimeoutSec": 10,
-      "groupByProject": true
+      "groupByProject": true,
+      "notifications": true
     },
     "schema": [
       {
@@ -35,6 +36,13 @@
         "label": "Group by compose project",
         "defaultValue": true,
         "description": "Collapse containers under their compose project, with start, stop and restart for the whole project. Off lists every container on its own, as before."
+      },
+      {
+        "key": "notifications",
+        "type": "boolean",
+        "label": "Notify when a container fails",
+        "defaultValue": true,
+        "description": "A desktop notification when a container turns unhealthy, dies, starts a restart loop, or exits with an error code, even while the popup is closed. Never for something you stopped from the panel."
       },
       {
         "key": "listRefreshSec",

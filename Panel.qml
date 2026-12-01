@@ -27,6 +27,10 @@ Panel {
   property string busyGroup: ""
   property bool groupByProject: true
   property string pendingRemove: ""
+  property string pendingDown: ""
+  property var disk: []
+  property bool diskLoading: false
+  property string diskError: ""
 
   readonly property var totals: Model.totalStats(root.stats, root.statsNproc, root.statsMemTotalBytes)
   readonly property bool haveStats: root.totals.containerCount > 0
@@ -51,7 +55,17 @@ Panel {
 
   // What the cursor walks: group headers, and the containers of every open
   // group (or every container, with grouping off).
-  readonly property var items: Model.buildItems(root.rows, root.groupByProject, root.expandedGroups)
+  readonly property var items: Model.buildItems(root.rows, root.groupByProject, root.expandedGroups, root.filterText)
+
+  // The search line: `/` opens it, Esc clears it and then closes it. While
+  // it has text, the list shows only what matches, with every project that
+  // matched open.
+  property string filterText: ""
+  property bool filtering: false
+
+  // The Disk section reads `docker system df` only while it is open; the
+  // walk over every layer is too slow to run on every refresh.
+  property bool diskOpen: false
 
   // Stands in for a container on a delegate that is drawing a group header,
   // so the container block's bindings never read through null.
@@ -63,8 +77,13 @@ Panel {
   // dialog for the keyboard, since the dialog blocks the row cursor outright
   // while it is up.
   property string expandedName: ""
-  property string confirmName: ""
   property bool confirmOpened: false
+  // What the dialog is asking about: "remove" (a container), "down" (a
+  // project) or "prune" (a disk kind), and the name it acts on.
+  property string confirmKind: ""
+  property string confirmTarget: ""
+  property string confirmMessage: ""
+  property string confirmButton: ""
 
   property int selectedIndex: 0
   property bool cursorActive: false
@@ -89,9 +108,9 @@ Panel {
   function close() {
     root.controller.hide()
     root.cursorActive = false
-    root.confirmOpened = false
-    root.confirmName = ""
+    root.cancelConfirm()
     root.expandedName = ""
+    root.stopFiltering(true)
   }
 
   function toggle() {
@@ -108,25 +127,80 @@ Panel {
     if (root.hostWidget) root.hostWidget.clearPendingRemove()
   }
 
-  function askRemove(name) {
-    root.confirmName = name
+  onPendingDownChanged: {
+    if (root.pendingDown === "") return
+    root.askDown(root.pendingDown)
+    if (root.hostWidget) root.hostWidget.clearPendingDown()
+  }
+
+  function askConfirm(kind, target, message, button) {
+    root.confirmKind = kind
+    root.confirmTarget = target
+    root.confirmMessage = message
+    root.confirmButton = button
     root.confirmOpened = true
     // `selectedIndex: 0` in the dialog's declaration only sets the initial
-    // value once; without resetting it here, a later remove would keep
+    // value once; without resetting it here, a later confirm would keep
     // wherever a previous confirm/cancel left the cursor.
-    removeConfirm.selectedIndex = 0
+    confirmDialog.selectedIndex = 0
   }
 
-  function confirmRemove() {
-    var name = root.confirmName
-    root.confirmOpened = false
-    root.confirmName = ""
-    if (name !== "" && root.hostWidget) root.hostWidget.removeContainer(name)
+  function askRemove(name) {
+    root.askConfirm("remove", name,
+      "Remove " + name + "? This cannot be undone; its image and volumes are kept.", "Remove")
   }
 
-  function cancelRemove() {
+  function askDown(project) {
+    root.askConfirm("down", project,
+      "Take " + project + " down? Its containers and networks are removed; volumes and images are kept.", "Down")
+  }
+
+  function askPrune(entry) {
+    if (!entry || !entry.prunable) return
+    root.askConfirm("prune", entry.kind, Model.pruneMessage(entry.kind, entry.reclaimable), "Clean up")
+  }
+
+  function confirmAccepted() {
+    var kind = root.confirmKind
+    var target = root.confirmTarget
+    root.cancelConfirm()
+    if (target === "" || !root.hostWidget) return
+    if (kind === "remove") root.hostWidget.removeContainer(target)
+    else if (kind === "down") root.hostWidget.downGroup(target)
+    else if (kind === "prune") root.hostWidget.prune(target)
+  }
+
+  function cancelConfirm() {
     root.confirmOpened = false
-    root.confirmName = ""
+    root.confirmKind = ""
+    root.confirmTarget = ""
+  }
+
+  // ------------------------------------------------------------------ search
+
+  function startFiltering() {
+    root.filtering = true
+    scrollArea.contentY = 0
+    Qt.callLater(function() { if (root.filtering) filterInput.forceActiveFocus() })
+  }
+
+  // Leaves the search line, keeping what it found on screen unless asked
+  // to clear it too.
+  function stopFiltering(clear) {
+    if (clear) root.filterText = ""
+    root.filtering = false
+    if (root.opened) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  // Esc peels one layer at a time: the search text, then the panel.
+  function escapePressed() {
+    if (root.filterText !== "") { root.stopFiltering(true); return }
+    root.close()
+  }
+
+  function toggleDisk() {
+    root.diskOpen = !root.diskOpen
+    if (root.diskOpen && root.hostWidget) root.hostWidget.refreshDisk()
   }
 
   // While a row is being edited it owns the panel; expanding another row
@@ -159,11 +233,12 @@ Panel {
     if (id === "restart") { root.hostWidget.restart(name); return }
   }
 
-  // Only what Model.groupActions offered for the group's current state, so
-  // a key press can never ask compose for something the buttons would not.
+  // Only what Model.groupActions/groupMenuActions offered for the group's
+  // current state, so a key press can never ask compose for something the
+  // buttons would not.
   function groupAction(id, key, rows) {
     if (!root.hostWidget) return
-    var offered = Model.groupActions(rows)
+    var offered = Model.groupActions(rows).concat(Model.groupMenuActions(rows))
     for (var i = 0; i < offered.length; i++) {
       if (offered[i].id !== id) continue
       if (id === "edit") root.hostWidget.editGroup(key)
@@ -171,8 +246,14 @@ Panel {
       else if (id === "start") root.hostWidget.startGroup(key)
       else if (id === "stop") root.hostWidget.stopGroup(key)
       else if (id === "restart") root.hostWidget.restartGroup(key)
+      else if (id === "update") root.hostWidget.updateGroup(key)
+      else if (id === "down") root.askDown(key)
       return
     }
+  }
+
+  function groupRowsOf(key) {
+    return root.rows.filter(function(r) { return r.project === key })
   }
 
   function menuAction(item, name) {
@@ -279,14 +360,11 @@ Panel {
     return item.kind === "group" ? item.key : item.row.project
   }
 
-  function editSelected() {
+  // e / f / U / D: the open project's menu, by key, for the project the
+  // cursor is in.
+  function projectActionSelected(id) {
     var key = root.selectedProject()
-    if (key !== "" && root.hostWidget) root.hostWidget.editGroup(key)
-  }
-
-  function openSelectedFolder() {
-    var key = root.selectedProject()
-    if (key !== "" && root.hostWidget) root.hostWidget.openGroupFolder(key)
+    if (key !== "") root.groupAction(id, key, root.groupRowsOf(key))
   }
 
   function removeSelected() {
@@ -356,7 +434,6 @@ Panel {
       spacing: Style.spacing.controlGap
 
       Text {
-
         textFormat: Text.PlainText
         text: banner.glyph
         color: banner.tone
@@ -371,7 +448,6 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
 
         Text {
-
           textFormat: Text.PlainText
           width: parent.width
           text: banner.title
@@ -383,7 +459,6 @@ Panel {
         }
 
         Text {
-
           textFormat: Text.PlainText
           width: parent.width
           visible: text !== ""
@@ -406,7 +481,6 @@ Panel {
     spacing: Style.spacing.xxs
 
     Text {
-
       textFormat: Text.PlainText
       text: parent.label
       color: root.dim
@@ -438,18 +512,22 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: root.confirmOpened
+      blocked: root.confirmOpened || root.filtering
       onMoveRequested: function(dx, dy) { if (dx !== 0) root.moveHorizontal(dx); else root.moveCursor(dy) }
       onActivateRequested: root.activateCursor()
       onDeleteRequested: root.removeSelected()
-      onCloseRequested: root.close()
+      onCloseRequested: root.escapePressed()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) {
+        if (text === "/") { root.startFiltering(); return }
         if (text === "r" || text === "R") { root.refresh(); return }
-        if (text === "u" || text === "U") { root.upDownSelected(true); return }
-        if (text === "d" || text === "D") { root.upDownSelected(false); return }
-        if (text === "e" || text === "E") { root.editSelected(); return }
-        if (text === "f" || text === "F") { root.openSelectedFolder(); return }
+        if (text === "u") { root.upDownSelected(true); return }
+        if (text === "d") { root.upDownSelected(false); return }
+        if (text === "U") { root.projectActionSelected("update"); return }
+        if (text === "D") { root.projectActionSelected("down"); return }
+        if (text === "e" || text === "E") { root.projectActionSelected("edit"); return }
+        if (text === "f" || text === "F") { root.projectActionSelected("folder"); return }
+        if (text === "g" || text === "G") { root.toggleDisk(); return }
         var row = root.selectedRow()
         if (!row || !root.hostWidget) return
         if (text === "L") {
@@ -540,7 +618,6 @@ Panel {
           }
 
           Text {
-
             textFormat: Text.PlainText
             visible: text !== ""
             width: parent.width
@@ -549,6 +626,70 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
+          }
+
+          // ------------------------------------------------------- search
+          Item {
+            visible: root.filtering || root.filterText !== ""
+            width: parent.width
+            implicitHeight: filterInput.implicitHeight + Style.spacing.md
+
+            Text {
+              id: searchGlyph
+              textFormat: Text.PlainText
+              text: Model.GLYPH.search
+              color: root.filtering ? Commons.Color.accent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: root.dotColumn
+            }
+
+            FilterInput {
+              id: filterInput
+              anchors.left: searchGlyph.right
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              keyHandler: filterKeys
+              text: root.filterText
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              onTextChanged: if (text !== root.filterText) root.filterText = text
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              anchors.fill: filterInput
+              verticalAlignment: Text.AlignVCenter
+              visible: filterInput.text === "" && !filterInput.preeditText
+              text: "Search by name, image or project…"
+              color: root.faint
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              elide: Text.ElideRight
+            }
+
+            // Sees every key before the search line does: the few that
+            // steer the panel are taken, everything else is typed.
+            Item {
+              id: filterKeys
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Escape) {
+                  root.stopFiltering(true)
+                  event.accepted = true
+                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                  root.stopFiltering(false)
+                  if (root.items.length > 0 && !root.cursorActive) root.keyCursor(0)
+                  event.accepted = true
+                } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Up || event.key === Qt.Key_Tab) {
+                  root.stopFiltering(false)
+                  root.moveCursor(event.key === Qt.Key_Up ? -1 : 1)
+                  event.accepted = true
+                }
+              }
+            }
           }
 
           PanelSeparator { foreground: root.foreground }
@@ -568,7 +709,15 @@ Panel {
           }
 
           Text {
+            textFormat: Text.PlainText
+            visible: root.listError === "" && root.rows.length > 0 && root.items.length === 0 && root.filterText !== ""
+            text: "Nothing matches \u201c" + root.filterText + "\u201d"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
 
+          Text {
             textFormat: Text.PlainText
             visible: root.rows.length === 0 && root.listError === ""
             text: "No containers found"
@@ -636,7 +785,6 @@ Panel {
                     implicitHeight: groupLabels.implicitHeight
 
                     Text {
-
                       textFormat: Text.PlainText
                       id: chevron
                       text: rowEntry.isGroup && rowEntry.entry.expanded ? Model.GLYPH.expanded : Model.GLYPH.collapsed
@@ -658,7 +806,6 @@ Panel {
                       spacing: Style.spacing.xxs
 
                       Text {
-
                         textFormat: Text.PlainText
                         id: groupTitle
                         width: parent.width
@@ -671,7 +818,6 @@ Panel {
                       }
 
                       Text {
-
                         textFormat: Text.PlainText
                         width: parent.width
                         readonly property string statLine: Model.groupStatLine(rowEntry.groupRows, root.stats)
@@ -709,6 +855,27 @@ Panel {
                   }
                 }
 
+                // An open project's own menu, under its header.
+                Row {
+                  visible: rowEntry.isGroup && rowEntry.entry.expanded && !rowEntry.busy
+                  x: root.detailIndent
+                  spacing: Style.spacing.xs
+
+                  Repeater {
+                    model: rowEntry.isGroup ? Model.groupMenuActions(rowEntry.groupRows) : []
+
+                    delegate: PanelActionButton {
+                      required property var modelData
+                      iconText: modelData.icon
+                      tooltipText: modelData.label
+                      foreground: root.foreground
+                      hoverColor: modelData.urgent ? Commons.Color.urgent : Commons.Color.accent
+                      fontFamily: root.fontFamily
+                      onClicked: root.groupAction(modelData.id, rowEntry.groupKey, rowEntry.groupRows)
+                    }
+                  }
+                }
+
                 // -------------------------------------------- container row
                 PanelRow {
                   id: containerRow
@@ -730,7 +897,6 @@ Panel {
                     implicitHeight: labels.implicitHeight
 
                     Text {
-
                       textFormat: Text.PlainText
                       id: dot
                       text: rowEntry.expanded ? "󰅀" : "●"
@@ -752,7 +918,6 @@ Panel {
                       spacing: Style.spacing.xxs
 
                       Text {
-
                         textFormat: Text.PlainText
                         id: titleText
                         width: parent.width
@@ -765,7 +930,6 @@ Panel {
                       }
 
                       Text {
-
                         textFormat: Text.PlainText
                         width: parent.width
                         // Up-time and live CPU/RAM only — health, project,
@@ -812,7 +976,6 @@ Panel {
                   spacing: Style.spacing.sm
 
                   Text {
-
                     textFormat: Text.PlainText
                     width: parent.width
                     text: rowEntry.row.image
@@ -823,7 +986,6 @@ Panel {
                   }
 
                   Text {
-
                     textFormat: Text.PlainText
                     width: parent.width
                     visible: text !== ""
@@ -835,7 +997,6 @@ Panel {
                   }
 
                   Text {
-
                     textFormat: Text.PlainText
                     width: parent.width
                     visible: text !== ""
@@ -871,12 +1032,132 @@ Panel {
             }
           }
 
-          Text {
+          // --------------------------------------------------------- disk
+          PanelSeparator { foreground: root.foreground }
 
+          CursorSurface {
+            width: parent.width
+            implicitHeight: diskHeader.implicitHeight + Style.spacing.md
+            hasCursor: diskMouse.containsMouse
+            foreground: root.foreground
+            accent: Commons.Color.accent
+
+            Row {
+              id: diskHeader
+              anchors.left: parent.left
+              anchors.leftMargin: Style.spacing.rowPaddingX
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: 0
+
+              Text {
+                textFormat: Text.PlainText
+                text: root.diskOpen ? Model.GLYPH.expanded : Model.GLYPH.collapsed
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                width: root.dotColumn
+                anchors.verticalCenter: parent.verticalCenter
+              }
+              Text {
+                textFormat: Text.PlainText
+                text: "DISK" + (root.diskLoading ? " · reading…" : "")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                font.letterSpacing: 1.0
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+
+            MouseArea {
+              id: diskMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.toggleDisk()
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: root.diskOpen && root.diskError !== ""
+            width: parent.width
+            text: Model.errorText(root.diskError)
+            color: Commons.Color.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Column {
+            visible: root.diskOpen && root.diskError === ""
+            width: parent.width
+            spacing: Style.spacing.xs
+
+            Repeater {
+              model: root.disk.length
+
+              delegate: Item {
+                id: diskEntry
+                required property int index
+                readonly property var entry: root.disk[index] || ({ kind: "", total: 0, active: 0, size: "", reclaimable: "", reclaimableBytes: 0, prunable: false })
+                width: parent.width
+                implicitHeight: diskLabels.implicitHeight + Style.spacing.sm
+
+                Column {
+                  id: diskLabels
+                  anchors.left: parent.left
+                  anchors.leftMargin: root.detailIndent
+                  anchors.right: diskPrune.left
+                  anchors.rightMargin: Style.spacing.lg
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.spacing.xxs
+
+                  Text {
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    text: Model.diskLabel(diskEntry.entry.kind) + " · " + diskEntry.entry.size
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    text: diskEntry.entry.total + " total · " + diskEntry.entry.active + " in use" +
+                      (diskEntry.entry.reclaimableBytes > 0 ? " · " + diskEntry.entry.reclaimable + " reclaimable" : "") +
+                      (diskEntry.entry.prunable ? "" : " · kept, never cleaned here")
+                    color: root.faint
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+                }
+
+                PanelActionButton {
+                  id: diskPrune
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.spacing.rowPaddingX
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: diskEntry.entry.prunable && diskEntry.entry.reclaimableBytes > 0 && root.busyAction === ""
+                  iconText: Model.GLYPH.prune
+                  tooltipText: "Clean up " + Model.diskLabel(diskEntry.entry.kind).toLowerCase() + "…"
+                  foreground: root.foreground
+                  hoverColor: Commons.Color.urgent
+                  fontFamily: root.fontFamily
+                  onClicked: root.askPrune(diskEntry.entry)
+                }
+              }
+            }
+          }
+
+          Text {
             textFormat: Text.PlainText
             text: root.groupByProject
-              ? "Enter/→ open · ← close · u up · d down · e edit compose · f project folder · x remove · L logs · p pause/resume · K kill · o open port · r refresh · Esc close"
-              : "Enter details · u up · d down · e edit compose · f project folder · x remove · L logs · p pause/resume · K kill · o open port · r refresh · Esc close"
+              ? "/ search · Enter/→ open · ← close · u start · d stop · U update project · D down project · e edit compose · f folder · x remove · L logs · p pause/resume · K kill · o open port · g disk · r refresh · Esc close"
+              : "/ search · Enter details · u start · d stop · U update project · D down project · e edit compose · f folder · x remove · L logs · p pause/resume · K kill · o open port · g disk · r refresh · Esc close"
             color: root.faint
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -888,19 +1169,19 @@ Panel {
     }
 
     ConfirmDialog {
-      id: removeConfirm
+      id: confirmDialog
       anchors.fill: parent
       opened: root.confirmOpened
       // Starts on Cancel, not the component's own default — a stray Enter
-      // must never be the thing that deletes a container.
+      // must never be the thing that deletes anything.
       selectedIndex: 0
-      message: "Remove " + root.confirmName + "? This cannot be undone; its image and volumes are kept."
+      message: root.confirmMessage
       cancelText: "Cancel"
-      confirmText: "Remove"
+      confirmText: root.confirmButton
       foreground: root.foreground
       fontFamily: root.fontFamily
-      onCanceled: root.cancelRemove()
-      onConfirmed: root.confirmRemove()
+      onCanceled: root.cancelConfirm()
+      onConfirmed: root.confirmAccepted()
     }
 
     Item {
@@ -908,7 +1189,7 @@ Panel {
       anchors.fill: parent
       visible: root.confirmOpened
       focus: root.confirmOpened
-      Keys.onPressed: function(event) { if (removeConfirm.handleKey(event)) event.accepted = true }
+      Keys.onPressed: function(event) { if (confirmDialog.handleKey(event)) event.accepted = true }
     }
   }
 

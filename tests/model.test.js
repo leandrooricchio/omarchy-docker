@@ -272,21 +272,21 @@ assert.deepStrictEqual(Model.buildItems(null, true, null), [])
 assert.strictEqual(Model.groupIndexOf(expandedItems, "shop"), 1)
 assert.strictEqual(Model.groupIndexOf(expandedItems, "nope"), -1)
 
-// A group offers what its members would in aggregate: Start while anything
-// could start, Restart and Stop while anything is up — after Edit and
-// Folder, which any project offers whatever its state, so the lifecycle
-// buttons keep their places at the end of the row.
+// A group's header buttons are what its members offer in aggregate: Start
+// while anything could start, Restart and Stop while anything is up.
 const groupIds = rowsIn => Model.groupActions(rowsIn).map(a => a.id)
-assert.deepStrictEqual(groupIds([{ state: "running" }, { state: "running" }]), ["edit", "folder", "restart", "stop"])
-assert.deepStrictEqual(groupIds([{ state: "exited" }, { state: "created" }]), ["edit", "folder", "start"])
-assert.deepStrictEqual(groupIds([{ state: "running" }, { state: "exited" }]), ["edit", "folder", "start", "restart", "stop"])
-assert.deepStrictEqual(groupIds([{ state: "paused" }]), ["edit", "folder", "restart", "stop"])
-// Nothing in a group of dead containers can be started or stopped, but its
-// compose file and folder can still be opened.
-assert.deepStrictEqual(groupIds([{ state: "dead" }]), ["edit", "folder"])
+assert.deepStrictEqual(groupIds([{ state: "running" }, { state: "running" }]), ["restart", "stop"])
+assert.deepStrictEqual(groupIds([{ state: "exited" }, { state: "created" }]), ["start"])
+assert.deepStrictEqual(groupIds([{ state: "running" }, { state: "exited" }]), ["start", "restart", "stop"])
+assert.deepStrictEqual(groupIds([{ state: "paused" }]), ["restart", "stop"])
+assert.deepStrictEqual(groupIds([{ state: "dead" }]), [])
 assert.deepStrictEqual(groupIds([]), [])
-assert.strictEqual(Model.groupActions([{ state: "running" }])[0].icon, Model.GLYPH.edit)
-assert.strictEqual(Model.groupActions([{ state: "running" }])[1].icon, Model.GLYPH.folder)
+
+// An open project offers its files, folder, update and down whatever its state.
+const menuIds = rowsIn => Model.groupMenuActions(rowsIn).map(a => a.id)
+assert.deepStrictEqual(menuIds([{ state: "dead" }]), ["edit", "folder", "update", "down"])
+assert.deepStrictEqual(menuIds([]), [])
+assert.strictEqual(Model.groupMenuActions([{ state: "running" }])[3].urgent, true)
 
 // A group's CPU/RAM is the sum of its members' — the same single-core
 // relative CPU figure each row shows, so the header reads as their total.
@@ -305,5 +305,54 @@ assert.strictEqual(Model.listTruncatedAt(truncatedRaw), 200)
 assert.strictEqual(Model.parseList(truncatedRaw).length, 1)
 assert.strictEqual(Model.listTruncatedAt("web\x1fnginx\x1frunning\x1fUp\x1f\x1f\x1f0\x1f\n"), 0)
 assert.strictEqual(Model.listTruncatedAt(""), 0)
+
+// search: every word must appear in name, image or project
+const sr = { name: "shop-db", image: "postgres:16", project: "shop" }
+assert.strictEqual(Model.matchesQuery(sr, ""), true)
+assert.strictEqual(Model.matchesQuery(sr, "POSTGRES"), true)
+assert.strictEqual(Model.matchesQuery(sr, "shop post"), true)
+assert.strictEqual(Model.matchesQuery(sr, "shop redis"), false)
+const searchRows = [
+  { name: "shop-db", image: "postgres", project: "shop" },
+  { name: "shop-web", image: "nginx", project: "shop" },
+  { name: "blog-db", image: "mysql", project: "blog" },
+  { name: "lone", image: "redis", project: "" }
+]
+const found = Model.buildItems(searchRows, true, {}, "db")
+assert.deepStrictEqual(found.map(i => i.kind === "group" ? "g:" + i.key : i.row.name), ["g:blog", "blog-db", "g:shop", "shop-db"])
+assert.strictEqual(found[0].expanded, true)
+assert.deepStrictEqual(Model.buildItems(searchRows, false, {}, "redis").map(i => i.row.name), ["lone"])
+assert.strictEqual(Model.buildItems(searchRows, true, {}, "nothing-matches").length, 0)
+assert.strictEqual(Model.buildItems(searchRows, true, {}, "").filter(i => i.kind === "container").length, 1)
+
+// disk usage
+const disk = Model.parseDisk("images\x1f12\x1f3\x1f4.5GB\x1f3.2GB (71%)\nvolumes\x1f4\x1f2\x1f1GB\x1f200MB (20%)\nbogus\x1f1\x1f1\x1f1\x1f1\nbuildcache\x1f0\x1f0\x1f0B\x1f0B\n")
+assert.deepStrictEqual(disk.map(d => d.kind), ["images", "volumes", "buildcache"])
+assert.strictEqual(disk[0].reclaimable, "3.2GB")
+assert.ok(disk[0].reclaimableBytes > 3e9)
+assert.strictEqual(disk[1].prunable, false)
+assert.strictEqual(disk[2].reclaimableBytes, 0)
+assert.ok(Model.pruneMessage("images", "3.2GB").includes("3.2GB"))
+assert.strictEqual(Model.pruneMessage("volumes", "1GB"), "")
+
+// notifications: only what went newly wrong, never what the panel did itself
+assert.strictEqual(Model.exitCode("Exited (137) 2 minutes ago"), 137)
+assert.strictEqual(Model.exitCode("Up 3 hours"), -1)
+const before = [
+  { name: "a", state: "running", status: "Up", health: "healthy", project: "" },
+  { name: "b", state: "running", status: "Up", health: "", project: "p" },
+  { name: "c", state: "running", status: "Up", health: "", project: "" },
+  { name: "d", state: "running", status: "Up", health: "", project: "" }
+]
+const after = [
+  { name: "a", state: "running", status: "Up", health: "unhealthy", project: "" },
+  { name: "b", state: "exited", status: "Exited (1) 1 second ago", health: "", project: "p" },
+  { name: "c", state: "exited", status: "Exited (0) 1 second ago", health: "", project: "" },
+  { name: "d", state: "restarting", status: "Restarting (1) 1 second ago", health: "", project: "" }
+]
+assert.deepStrictEqual(Model.attentionChanges(before, after, {}).map(c => c.name + "=" + c.reason), ["a=unhealthy", "b=exited:1", "d=restarting"])
+assert.deepStrictEqual(Model.attentionChanges(before, after, { a: true, "project:p": true }).map(c => c.name), ["d"])
+assert.deepStrictEqual(Model.attentionChanges(after, after, {}), [])
+assert.strictEqual(Model.notificationText({ reason: "exited:1" }), "Exited with code 1")
 
 console.log("All Model.js tests passed")

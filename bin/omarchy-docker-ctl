@@ -241,10 +241,57 @@ cmd_group() {
       [[ $timeout =~ ^[0-9]+$ ]] || timeout=$DEFAULT_STOP_TIMEOUT
       docker_do "group-${action}-failed" "${compose[@]}" "$action" -t "$timeout"
       ;;
+    # Containers and networks go; volumes never do (no -v), and neither do
+    # images. Labels alone find everything, like stop.
+    down)
+      [[ $timeout =~ ^[0-9]+$ ]] || timeout=$DEFAULT_STOP_TIMEOUT
+      docker_do "group-down-failed" "${compose[@]}" down -t "$timeout"
+      ;;
+    # These build containers from the compose files, so they need them —
+    # see compose_from_files.
+    pull | up | update)
+      local defined=()
+      compose_from_files "$project" defined || exit 1
+      if [[ $action == pull || $action == update ]]; then
+        docker_do "group-${action}-failed" "${defined[@]}" pull --quiet
+      fi
+      if [[ $action == up || $action == update ]]; then
+        docker_do "group-${action}-failed" "${defined[@]}" up -d
+      fi
+      ;;
     *)
       die "unknown-action"
       ;;
   esac
+}
+
+# A compose command that rebuilds the project the way it was brought up:
+# the same files (`group files`), run against the same project directory
+# compose recorded, so its .env, relative paths and build contexts resolve
+# as they did, plus any --env-file it was given that still exists. Without
+# the folder there is no telling what `up` would build, so it refuses.
+compose_from_files() {
+  local project=$1
+  local -n into=$2
+  local out
+  out=$(cmd_group_files "$project") || return 1
+
+  local raw workdir="" envs=""
+  raw=$(capped_read 1 docker ps -a --filter "label=com.docker.compose.project=${project}" \
+    --format "{{.Label \"com.docker.compose.project.working_dir\"}}${FS}{{.Label \"com.docker.compose.project.environment_file\"}}")
+  IFS="$FS" read -r workdir envs <<<"$raw"
+  [[ $workdir == /* && -d $workdir ]] || die "no-working-dir"
+
+  into=(env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME docker compose --ansi never --progress quiet
+    -p "$project" --project-directory "$workdir")
+  local file
+  while IFS= read -r file; do into+=(-f "$file"); done <<<"$out"
+  local parts=()
+  IFS=, read -ra parts <<<"$envs"
+  for file in "${parts[@]}"; do
+    [[ $file == /* && -f $file && -r $file ]] && into+=(--env-file "$file")
+  done
+  cd "$workdir" || die "no-working-dir"
 }
 
 # The compose files a project was brought up with, as compose itself recorded
@@ -413,6 +460,67 @@ cmd_open() {
   disown
 }
 
+# ------------------------------------------------------------------- disk use
+
+# One line per kind: kind \x1f total \x1f active \x1f size \x1f reclaimable,
+# kind being images, containers, volumes or buildcache, the sizes docker's
+# own strings. `docker system df` walks every layer, so it is only asked for
+# when the panel's Disk section is open.
+cmd_df() {
+  require_docker
+  local raw
+  raw=$(capped_read 8 docker system df \
+    --format "{{.Type}}${FS}{{.TotalCount}}${FS}{{.Active}}${FS}{{.Size}}${FS}{{.Reclaimable}}") || diagnose_unreachable
+  local type total active size reclaimable kind
+  while IFS="$FS" read -r type total active size reclaimable; do
+    case "$type" in
+      Images) kind=images ;;
+      Containers) kind=containers ;;
+      "Local Volumes") kind=volumes ;;
+      "Build Cache") kind=buildcache ;;
+      *) continue ;;
+    esac
+    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$kind" "$total" "$active" "$size" "$reclaimable"
+  done <<<"$raw"
+}
+
+# What the Disk section's buttons remove. Images and build cache can be
+# pulled or rebuilt again, stopped containers are what the list already
+# offers to remove one by one. Volumes are not on the list: they hold data
+# nothing can bring back.
+cmd_prune() {
+  local kind=$1
+  require_docker
+  case "$kind" in
+    images) docker_do "prune-failed" docker image prune -a -f ;;
+    containers) docker_do "prune-failed" docker container prune -f ;;
+    buildcache) docker_do "prune-failed" docker builder prune -a -f ;;
+    *) die "no-prune-kind" ;;
+  esac
+}
+
+# ------------------------------------------------------------ notifications
+
+# One desktop notification per change, however many bars saw it: every
+# monitor runs its own copy of the widget, each polling docker. The first to
+# create the change's marker directory sends it (mkdir is atomic); markers
+# live in the runtime directory, which is memory, and expire after ten
+# minutes so the same container failing again later notifies again.
+cmd_notify() {
+  local key=$1 title=$2 body=$3
+  [[ -n $key && -n $title ]] || die "no-notification"
+  command -v notify-send >/dev/null 2>&1 || die "notify-missing"
+
+  local dir="${XDG_RUNTIME_DIR:-/tmp}/omarchy-docker-notified"
+  mkdir -p -m 700 "$dir" || die "notify-failed"
+  find "$dir" -mindepth 1 -maxdepth 1 -mmin +10 -exec rmdir {} + 2>/dev/null
+  local marker
+  marker=$(printf '%s' "$key" | sha1sum | cut -c1-40)
+  mkdir "$dir/$marker" 2>/dev/null || return 0
+
+  notify-send --app-name=Docker --urgency=normal -- "$title" "$body"
+}
+
 # ---------------------------------------------------------------------- main
 
 main() {
@@ -426,6 +534,9 @@ main() {
     start | pause | unpause | kill) cmd_lifecycle "$cmd" "${1:-}" ;;
     remove) cmd_remove "${1:-}" ;;
     group) cmd_group "${1:-}" "${2:-}" "${3:-}" ;;
+    df) cmd_df ;;
+    notify) cmd_notify "${1:-}" "${2:-}" "${3:-}" ;;
+    prune) cmd_prune "${1:-}" ;;
     logs) cmd_logs "${1:-}" ;;
     shell) cmd_shell "${1:-}" ;;
     open) cmd_open "${1:-}" "${2:-}" ;;

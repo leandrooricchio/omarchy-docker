@@ -27,6 +27,11 @@ var GLYPH = {
   web: "󰖟",
   edit: "󰏫",
   folder: "󰉋",
+  update: "󰚰",
+  down: "󰅙",
+  search: "󰍉",
+  disk: "󰋊",
+  prune: "󰃢",
   collapsed: "󰅂",
   expanded: "󰅀"
 }
@@ -360,8 +365,21 @@ function byName(a, b) {
 // `grouped` off is the plain list, in docker's own order.
 //   { kind: "group", key, rows, expanded, depth: 0 }
 //   { kind: "container", row, group, depth }   — group is "" when standalone
-function buildItems(rows, grouped, expandedGroups) {
-  var list = Array.isArray(rows) ? rows : []
+// Whether a container answers a search: its name, image, or compose project
+// contains every word of the query, case-insensitively.
+function matchesQuery(row, query) {
+  var words = String(query || "").toLowerCase().trim().split(/\s+/).filter(function(w) { return w !== "" })
+  if (words.length === 0) return true
+  if (!row) return false
+  var hay = (row.name + " " + row.image + " " + (row.project || "")).toLowerCase()
+  for (var i = 0; i < words.length; i++) if (hay.indexOf(words[i]) === -1) return false
+  return true
+}
+
+function buildItems(rows, grouped, expandedGroups, query) {
+  var all = Array.isArray(rows) ? rows : []
+  var searching = String(query || "").trim() !== ""
+  var list = searching ? all.filter(function(r) { return matchesQuery(r, query) }) : all
   var items = []
   var i
 
@@ -386,7 +404,9 @@ function buildItems(rows, grouped, expandedGroups) {
   var expanded = expandedGroups || {}
   for (i = 0; i < keys.length; i++) {
     var groupRows = members[keys[i]].slice().sort(byName)
-    var open = Object.prototype.hasOwnProperty.call(expanded, keys[i]) && expanded[keys[i]] === true
+    // A search opens every project it found something in, or the matches
+    // would hide behind closed headers.
+    var open = searching || (Object.prototype.hasOwnProperty.call(expanded, keys[i]) && expanded[keys[i]] === true)
     items.push({ kind: "group", key: keys[i], rows: groupRows, expanded: open, depth: 0 })
     if (!open) continue
     for (var m = 0; m < groupRows.length; m++)
@@ -420,10 +440,6 @@ function groupActions(rows) {
     if (rules.stopRestart) anyUp = true
   }
   var actions = []
-  if (list.length > 0) {
-    actions.push({ id: "edit", icon: GLYPH.edit, tooltip: "Edit compose file", urgent: false })
-    actions.push({ id: "folder", icon: GLYPH.folder, tooltip: "Open project folder", urgent: false })
-  }
   if (canStart) actions.push({ id: "start", icon: GLYPH.start, tooltip: "Start all", urgent: false })
   if (anyUp) {
     actions.push({ id: "restart", icon: GLYPH.restart, tooltip: "Restart all", urgent: false })
@@ -434,6 +450,20 @@ function groupActions(rows) {
 
 // The sum of the members' own CPU/RAM — the same single-core relative CPU
 // figure each row shows, so the header reads as their total.
+// What an open project offers under its header: its compose files, their
+// folder, pulling new images and recreating what changed, and taking the
+// whole project down. None of it depends on the project's state.
+function groupMenuActions(rows) {
+  var list = Array.isArray(rows) ? rows : []
+  if (list.length === 0) return []
+  return [
+    { id: "edit", icon: GLYPH.edit, label: "Edit compose file", urgent: false },
+    { id: "folder", icon: GLYPH.folder, label: "Open project folder", urgent: false },
+    { id: "update", icon: GLYPH.update, label: "Pull images and recreate", urgent: false },
+    { id: "down", icon: GLYPH.down, label: "Take the project down…", urgent: true }
+  ]
+}
+
 function groupStatLine(rows, statsByName) {
   var list = Array.isArray(rows) ? rows : []
   var stats = statsByName || {}
@@ -465,6 +495,11 @@ function busyLabel(action) {
     case "unpause": return "Resuming…"
     case "kill": return "Killing…"
     case "remove": return "Removing…"
+    case "update": return "Pulling and recreating…"
+    case "up": return "Bringing up…"
+    case "pull": return "Pulling images…"
+    case "down": return "Taking down…"
+    case "prune": return "Cleaning up…"
     default: return "Working…"
   }
 }
@@ -498,6 +533,105 @@ function attentionCount(rows) {
   return n
 }
 
+// ----------------------------------------------------------------- disk usage
+
+// `df` lines: kind \x1f total \x1f active \x1f size \x1f reclaimable, with
+// kind one of images, containers, volumes, buildcache. Sizes stay docker's
+// own strings ("1.2GB", "340MB (27%)"); only the bytes are parsed out, so a
+// row can tell whether there is anything to reclaim.
+var DISK_KINDS = ["images", "containers", "volumes", "buildcache"]
+
+function parseDisk(raw) {
+  var out = []
+  var lines = String(raw || "").slice(0, MAX_INPUT).split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var f = lines[i].split("\x1f")
+    if (f.length < 5 || DISK_KINDS.indexOf(f[0]) === -1) continue
+    var reclaimable = clip(f[4]).replace(/\s*\(.*\)\s*$/, "")
+    out.push({
+      kind: f[0],
+      total: Math.max(0, toInt(f[1], 0)),
+      active: Math.max(0, toInt(f[2], 0)),
+      size: clip(f[3]),
+      reclaimable: reclaimable,
+      reclaimableBytes: parseMemString(reclaimable),
+      // volumes hold data nobody can pull again: shown, never pruned here
+      prunable: f[0] !== "volumes"
+    })
+  }
+  return out
+}
+
+function diskLabel(kind) {
+  switch (kind) {
+    case "images": return "Images"
+    case "containers": return "Containers"
+    case "volumes": return "Volumes"
+    case "buildcache": return "Build cache"
+    default: return kind
+  }
+}
+
+// What a prune of each kind removes, said before it happens.
+function pruneMessage(kind, reclaimable) {
+  var free = reclaimable ? " Frees about " + reclaimable + "." : ""
+  switch (kind) {
+    case "images": return "Remove every image no container uses? They can be pulled again." + free
+    case "containers": return "Remove every stopped container? Their images and volumes are kept." + free
+    case "buildcache": return "Clear the build cache? The next build starts from scratch." + free
+    default: return ""
+  }
+}
+
+// -------------------------------------------------------------- notifications
+
+// The exit code in docker's status ("Exited (137) 2 minutes ago"), or -1.
+function exitCode(status) {
+  var m = /^Exited \((-?\d+)\)/.exec(String(status || ""))
+  return m ? parseInt(m[1], 10) : -1
+}
+
+// Codes that mean someone stopped it on purpose: clean exit, Ctrl-C, and
+// the SIGTERM/SIGKILL pair `docker stop` sends.
+var QUIET_EXIT_CODES = [0, 130, 137, 143]
+
+// What went newly wrong between two list polls, one entry per container:
+// it turned unhealthy, died, started a restart loop, or exited with a code
+// nobody asked for. Containers in `skip` (names the panel just acted on, or
+// whose project it acted on) are left out, so a Stop click never notifies.
+function attentionChanges(prevRows, rows, skip) {
+  var prev = Object.create(null)
+  var before = Array.isArray(prevRows) ? prevRows : []
+  for (var i = 0; i < before.length; i++) prev[before[i].name] = before[i]
+  var skipped = skip || {}
+  var list = Array.isArray(rows) ? rows : []
+  var out = []
+  for (var j = 0; j < list.length; j++) {
+    var r = list[j]
+    if (skipped[r.name] || (r.project && skipped["project:" + r.project])) continue
+    var p = prev[r.name] || null
+    var reason = ""
+    if (r.health === "unhealthy" && (!p || p.health !== "unhealthy")) reason = "unhealthy"
+    else if (r.state === "dead" && (!p || p.state !== "dead")) reason = "dead"
+    else if (r.state === "restarting" && (!p || p.state !== "restarting")) reason = "restarting"
+    else if (r.state === "exited" && (!p || p.state !== "exited")) {
+      var code = exitCode(r.status)
+      if (code !== -1 && QUIET_EXIT_CODES.indexOf(code) === -1) reason = "exited:" + code
+    }
+    if (reason) out.push({ name: r.name, project: r.project || "", reason: reason })
+  }
+  return out
+}
+
+function notificationText(change) {
+  if (!change) return ""
+  if (change.reason === "unhealthy") return "Health check is failing"
+  if (change.reason === "dead") return "The container is dead"
+  if (change.reason === "restarting") return "Restarting in a loop"
+  if (change.reason.indexOf("exited:") === 0) return "Exited with code " + change.reason.slice(7)
+  return ""
+}
+
 // The helper speaks in short codes so the panel owns the wording.
 function errorText(code) {
   switch (clean(code)) {
@@ -522,6 +656,14 @@ function errorText(code) {
     case "group-start-failed": return "Could not start the project"
     case "group-stop-failed": return "Could not stop the project"
     case "group-restart-failed": return "Could not restart the project"
+    case "group-update-failed": return "Could not update the project"
+    case "group-up-failed": return "Could not bring the project up"
+    case "group-pull-failed": return "Could not pull the project's images"
+    case "group-down-failed": return "Could not take the project down"
+    case "no-working-dir": return "The project's folder no longer exists"
+    case "no-prune-kind": return "Nothing to clean up"
+    case "prune-failed": return "Could not clean up"
+    case "df-failed": return "Could not read Docker's disk usage"
     case "compose-file-missing": return "The project's compose file no longer exists"
     case "editor-missing": return "No editor launcher found"
     case "file-manager-missing": return "No file manager found"
@@ -559,6 +701,14 @@ if (typeof module !== "undefined") {
     needsAttention: needsAttention,
     parsePorts: parsePorts,
     parseList: parseList,
+    matchesQuery: matchesQuery,
+    groupMenuActions: groupMenuActions,
+    parseDisk: parseDisk,
+    diskLabel: diskLabel,
+    pruneMessage: pruneMessage,
+    exitCode: exitCode,
+    attentionChanges: attentionChanges,
+    notificationText: notificationText,
     listTruncatedAt: listTruncatedAt,
     findRow: findRow,
     statusText: statusText,
