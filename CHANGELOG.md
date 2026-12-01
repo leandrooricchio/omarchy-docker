@@ -2,19 +2,37 @@
 
 ## 2.0.0 - 2026-12-01
 
-- Now its own plugin: the id is `io.github.leandrooricchio.docker` (was
-  `io.github.majkelll.omarchy-docker`), so the IPC target and the plugin
-  folder name change with it. Remove the old plugin before adding this one.
+Now its own plugin, `io.github.leandrooricchio.docker` (was
+`io.github.majkelll.omarchy-docker`): the IPC target and plugin folder
+change with it. Remove the old plugin before adding this one.
+
+- Search: `/` filters by name, image or compose project; matching projects
+  open, `Esc` clears and then closes.
+- An open project gets Edit, Folder, Update and Down. Update runs `compose
+  pull` and `up -d` with the recorded compose files, project folder and env
+  files; Down runs `compose down` without `-v`, behind a confirmation. Keys
+  `U` and `D`; IPC `updateGroup`, `upGroup`, `pullGroup`, `downGroup` (which
+  asks first). Helper: `group up|pull|update|down`.
+- Disk section (`g`): `docker system df` per kind, with clean-up for unused
+  images, stopped containers and build cache behind a confirmation. Volumes
+  are shown, never pruned. Helper: `df`, `prune`.
+- Notifications when a container turns unhealthy, dies, starts a restart
+  loop or exits with an error code, never for what the panel just did, once
+  per change however many bars there are. Setting `notifications`.
+- Translations through `Commons.Translations`: English and Brazilian
+  Portuguese, following Setup > Language live.
+- Theme colours through `Commons.Color`, as Qt 6.12 requires.
 - The panel no longer blinks and jumps to the top on every refresh, and
-  scrolling with the mouse no longer fights the row under the pointer: only
-  keyboard moves scroll the list to the cursor.
+  scrolling with the mouse no longer fights the row under the pointer.
 - More than 200 containers no longer reads as an unreachable daemon; the
-  list shows the first 200 and says so in the header.
-- Open port uses the address docker bound the port to, so a port published
-  on one LAN address or on `::1` opens there rather than on 127.0.0.1.
+  list shows the first 200 and says so.
+- Open port uses the address docker bound the port to.
+- Container restart honours `stopTimeoutSec`; IPC `list` reports docker's
+  error instead of "No containers".
 - Every text in the panel is plain text: a docker error or label that looks
   like HTML is shown as written, never rendered.
-- CI runs with a read-only token.
+- CI runs with a read-only token and covers update, down, `df` and the
+  volume-prune refusal.
 
 ## 1.3.0 - 2026-10-01
 

@@ -5,7 +5,7 @@
   "version": "2.0.0",
   "author": "Leandro Oricchio",
   "license": "MIT",
-  "description": "Everything you need for Docker in the bar, and nothing you don't: start, stop, restart, pause and remove containers, grouped by compose project with whole-project start/stop/restart and a one-click edit of the compose files or their folder in Files, view logs or open a shell, and watch live CPU/RAM per container and in total. No privileges asked for, nothing written to disk.",
+  "description": "Docker in the bar: start, stop, restart, pause and remove containers; compose projects grouped, with whole-project start/stop/restart, update (pull + recreate), down, and their compose files or folder one click away; search; logs and a shell; live CPU/RAM; disk use with safe clean-up; notifications when a container fails. Translated, keyboard-driven. No privileges asked for.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Docker",
-    "description": "Container list grouped by compose project, with start/stop/restart per project or per container, compose-file and project-folder opening, logs, shell, and live CPU/RAM.",
+    "description": "Containers grouped by compose project, with search, per-container and per-project actions, logs, shell, live CPU/RAM, disk clean-up and failure notifications.",
     "category": "System",
     "aliases": [
       "docker",
@@ -35,7 +35,7 @@
         "type": "boolean",
         "label": "Group by compose project",
         "defaultValue": true,
-        "description": "Collapse containers under their compose project, with start, stop and restart for the whole project. Off lists every container on its own, as before."
+        "description": "Collapse containers under their compose project, with start, stop, restart, update and down for the whole project. Off lists every container on its own."
       },
       {
         "key": "notifications",
