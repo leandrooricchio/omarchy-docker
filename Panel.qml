@@ -10,6 +10,15 @@ Panel {
   id: root
   moduleName: "io.github.leandrooricchio.docker"
 
+  // The plugin's own catalogs (i18n/<language>.json), following Setup >
+  // Language live. Model.js takes `tr` wherever it words something.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  readonly property var tr: ({
+    t: function(key, english) { return strings.t(key, english) },
+    tn: function(key, count, english) { return strings.tn(key, count, english) },
+    formatNumber: function(value, decimals) { return Commons.I18n.formatNumber(value, decimals) }
+  })
+
   property var anchorItem: null
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
@@ -147,17 +156,19 @@ Panel {
 
   function askRemove(name) {
     root.askConfirm("remove", name,
-      "Remove " + name + "? This cannot be undone; its image and volumes are kept.", "Remove")
+      Model.fill(strings.t("confirm.remove", "Remove %1? This cannot be undone; its image and volumes are kept."), name),
+      strings.t("confirm.removeButton", "Remove"))
   }
 
   function askDown(project) {
     root.askConfirm("down", project,
-      "Take " + project + " down? Its containers and networks are removed; volumes and images are kept.", "Down")
+      Model.fill(strings.t("confirm.down", "Take %1 down? Its containers and networks are removed; volumes and images are kept."), project),
+      strings.t("confirm.downButton", "Down"))
   }
 
   function askPrune(entry) {
     if (!entry || !entry.prunable) return
-    root.askConfirm("prune", entry.kind, Model.pruneMessage(entry.kind, entry.reclaimable), "Clean up")
+    root.askConfirm("prune", entry.kind, Model.pruneMessage(entry.kind, entry.reclaimable, root.tr), strings.t("confirm.pruneButton", "Clean up"))
   }
 
   function confirmAccepted() {
@@ -570,7 +581,9 @@ Panel {
 
           PanelHero {
             title: "Docker"
-            meta: Model.summary(root.rows) + (root.listTruncatedAt > 0 ? " · first " + root.listTruncatedAt + " shown" : "")
+            meta: Model.summary(root.rows, root.tr) + (root.listTruncatedAt > 0
+              ? " · " + Model.fill(strings.t("panel.truncated", "first %1 shown"), Commons.I18n.formatNumber(root.listTruncatedAt, 0))
+              : "")
             foreground: root.foreground
             fontFamily: root.fontFamily
 
@@ -589,7 +602,7 @@ Panel {
             trailingControl: Component {
               PanelActionButton {
                 iconText: "󰑐"
-                tooltipText: "Refresh now"
+                tooltipText: strings.t("panel.refresh", "Refresh now")
                 foreground: root.foreground
                 hoverColor: Commons.Color.accent
                 fontFamily: root.fontFamily
@@ -607,13 +620,13 @@ Panel {
             spacing: Style.spacing.huge
 
             TotalStat {
-              label: "DOCKER CPU"
-              value: Model.formatPercent(root.totals.cpuPercentOfSystem) + " of system"
+              label: strings.t("panel.cpu", "DOCKER CPU")
+              value: Model.fill(strings.t("panel.cpuOfSystem", "%1 of system"), Model.formatPercent(root.totals.cpuPercentOfSystem, root.tr))
             }
             TotalStat {
-              label: "DOCKER RAM"
-              value: Model.formatBytes(root.totals.memUsedBytes) +
-                (root.totals.memTotalBytes > 0 ? " (" + Model.formatPercent(root.totals.memPercentOfSystem) + " of " + Model.formatBytes(root.totals.memTotalBytes) + ")" : "")
+              label: strings.t("panel.ram", "DOCKER RAM")
+              value: Model.formatBytes(root.totals.memUsedBytes, root.tr) +
+                (root.totals.memTotalBytes > 0 ? " " + Model.fill(strings.t("panel.ramOfSystem", "(%1 of %2)"), Model.formatPercent(root.totals.memPercentOfSystem, root.tr), Model.formatBytes(root.totals.memTotalBytes, root.tr)) : "")
             }
           }
 
@@ -621,7 +634,7 @@ Panel {
             textFormat: Text.PlainText
             visible: text !== ""
             width: parent.width
-            text: Model.errorText(root.actionError)
+            text: Model.errorText(root.actionError, root.tr)
             color: Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -664,7 +677,7 @@ Panel {
               anchors.fill: filterInput
               verticalAlignment: Text.AlignVCenter
               visible: filterInput.text === "" && !filterInput.preeditText
-              text: "Search by name, image or project…"
+              text: strings.t("panel.searchHint", "Search by name, image or project…")
               color: root.faint
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
@@ -695,7 +708,7 @@ Panel {
           PanelSeparator { foreground: root.foreground }
 
           PanelSectionHeader {
-            text: "CONTAINERS"
+            text: strings.t("panel.containers", "CONTAINERS")
             foreground: root.foreground
             fontFamily: root.fontFamily
           }
@@ -704,14 +717,14 @@ Panel {
             visible: root.listError !== ""
             tone: Commons.Color.urgent
             glyph: "󰀦"
-            title: Model.errorText(root.listError)
+            title: Model.errorText(root.listError, root.tr)
             detail: ""
           }
 
           Text {
             textFormat: Text.PlainText
             visible: root.listError === "" && root.rows.length > 0 && root.items.length === 0 && root.filterText !== ""
-            text: "Nothing matches \u201c" + root.filterText + "\u201d"
+            text: Model.fill(strings.t("panel.noMatch", "Nothing matches \u201c%1\u201d"), root.filterText)
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -720,7 +733,7 @@ Panel {
           Text {
             textFormat: Text.PlainText
             visible: root.rows.length === 0 && root.listError === ""
-            text: "No containers found"
+            text: strings.t("panel.empty", "No containers found")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -820,10 +833,10 @@ Panel {
                       Text {
                         textFormat: Text.PlainText
                         width: parent.width
-                        readonly property string statLine: Model.groupStatLine(rowEntry.groupRows, root.stats)
+                        readonly property string statLine: Model.groupStatLine(rowEntry.groupRows, root.stats, root.tr)
                         text: rowEntry.busy
-                          ? Model.busyLabel(root.busyAction)
-                          : Model.summary(rowEntry.groupRows) + (statLine !== "" ? " · " + statLine : "")
+                          ? Model.busyLabel(root.busyAction, root.tr)
+                          : Model.summary(rowEntry.groupRows, root.tr) + (statLine !== "" ? " · " + statLine : "")
                         color: Model.attentionCount(rowEntry.groupRows) > 0 ? Commons.Color.urgent : root.faint
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
@@ -839,7 +852,7 @@ Panel {
                       visible: !rowEntry.busy
 
                       Repeater {
-                        model: Model.groupActions(rowEntry.groupRows)
+                        model: Model.groupActions(rowEntry.groupRows, root.tr)
 
                         delegate: PanelActionButton {
                           required property var modelData
@@ -862,7 +875,7 @@ Panel {
                   spacing: Style.spacing.xs
 
                   Repeater {
-                    model: rowEntry.isGroup ? Model.groupMenuActions(rowEntry.groupRows) : []
+                    model: rowEntry.isGroup ? Model.groupMenuActions(rowEntry.groupRows, root.tr) : []
 
                     delegate: PanelActionButton {
                       required property var modelData
@@ -935,8 +948,8 @@ Panel {
                         // Up-time and live CPU/RAM only — health, project,
                         // restarts, and ports are for the expanded row.
                         text: rowEntry.busy
-                          ? Model.busyLabel(root.busyAction)
-                          : (Model.statusText(rowEntry.row) + (Model.rowStatLine(rowEntry.row, rowEntry.stat) !== "" ? " · " + Model.rowStatLine(rowEntry.row, rowEntry.stat) : ""))
+                          ? Model.busyLabel(root.busyAction, root.tr)
+                          : (Model.statusText(rowEntry.row, root.tr) + (Model.rowStatLine(rowEntry.row, rowEntry.stat, root.tr) !== "" ? " · " + Model.rowStatLine(rowEntry.row, rowEntry.stat, root.tr) : ""))
                         color: Model.needsAttention(rowEntry.row) ? Commons.Color.urgent : root.faint
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
@@ -952,7 +965,7 @@ Panel {
                       visible: !rowEntry.busy
 
                       Repeater {
-                        model: Model.rowActions(rowEntry.row)
+                        model: Model.rowActions(rowEntry.row, root.tr)
 
                         delegate: PanelActionButton {
                           required property var modelData
@@ -989,7 +1002,7 @@ Panel {
                     textFormat: Text.PlainText
                     width: parent.width
                     visible: text !== ""
-                    text: Model.expandedMeta(rowEntry.row)
+                    text: Model.expandedMeta(rowEntry.row, root.tr)
                     color: Model.needsAttention(rowEntry.row) ? Commons.Color.urgent : root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
@@ -1001,7 +1014,7 @@ Panel {
                     width: parent.width
                     visible: text !== ""
                     text: rowEntry.row.ports.length > 0
-                      ? "Ports: " + rowEntry.row.ports.map(function(p) { return p.host + "→" + p.container }).join(", ")
+                      ? Model.fill(strings.t("panel.ports", "Ports: %1"), rowEntry.row.ports.map(function(p) { return p.host + "→" + p.container }).join(", "))
                       : ""
                     color: root.dim
                     font.family: root.fontFamily
@@ -1014,7 +1027,7 @@ Panel {
                     spacing: Style.spacing.xs
 
                     Repeater {
-                      model: Model.rowMenuActions(rowEntry.row)
+                      model: Model.rowMenuActions(rowEntry.row, root.tr)
 
                       delegate: PanelActionButton {
                         required property var modelData
@@ -1060,7 +1073,7 @@ Panel {
               }
               Text {
                 textFormat: Text.PlainText
-                text: "DISK" + (root.diskLoading ? " · reading…" : "")
+                text: strings.t("panel.disk", "DISK") + (root.diskLoading ? " · " + strings.t("panel.diskReading", "reading…") : "")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -1083,7 +1096,7 @@ Panel {
             textFormat: Text.PlainText
             visible: root.diskOpen && root.diskError !== ""
             width: parent.width
-            text: Model.errorText(root.diskError)
+            text: Model.errorText(root.diskError, root.tr)
             color: Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -1117,7 +1130,7 @@ Panel {
                   Text {
                     textFormat: Text.PlainText
                     width: parent.width
-                    text: Model.diskLabel(diskEntry.entry.kind) + " · " + diskEntry.entry.size
+                    text: Model.diskLabel(diskEntry.entry.kind, root.tr) + " · " + diskEntry.entry.size
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
@@ -1126,9 +1139,10 @@ Panel {
                   Text {
                     textFormat: Text.PlainText
                     width: parent.width
-                    text: diskEntry.entry.total + " total · " + diskEntry.entry.active + " in use" +
-                      (diskEntry.entry.reclaimableBytes > 0 ? " · " + diskEntry.entry.reclaimable + " reclaimable" : "") +
-                      (diskEntry.entry.prunable ? "" : " · kept, never cleaned here")
+                    text: Model.fill(strings.t("panel.diskCounts", "%1 total · %2 in use"),
+                        Commons.I18n.formatNumber(diskEntry.entry.total, 0), Commons.I18n.formatNumber(diskEntry.entry.active, 0)) +
+                      (diskEntry.entry.reclaimableBytes > 0 ? " · " + Model.fill(strings.t("panel.diskReclaimable", "%1 reclaimable"), diskEntry.entry.reclaimable) : "") +
+                      (diskEntry.entry.prunable ? "" : " · " + strings.t("panel.diskKept", "kept, never cleaned here"))
                     color: root.faint
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
@@ -1143,7 +1157,7 @@ Panel {
                   anchors.verticalCenter: parent.verticalCenter
                   visible: diskEntry.entry.prunable && diskEntry.entry.reclaimableBytes > 0 && root.busyAction === ""
                   iconText: Model.GLYPH.prune
-                  tooltipText: "Clean up " + Model.diskLabel(diskEntry.entry.kind).toLowerCase() + "…"
+                  tooltipText: Model.fill(strings.t("panel.diskClean", "Clean up: %1…"), Model.diskLabel(diskEntry.entry.kind, root.tr))
                   foreground: root.foreground
                   hoverColor: Commons.Color.urgent
                   fontFamily: root.fontFamily
@@ -1156,8 +1170,8 @@ Panel {
           Text {
             textFormat: Text.PlainText
             text: root.groupByProject
-              ? "/ search · Enter/→ open · ← close · u start · d stop · U update project · D down project · e edit compose · f folder · x remove · L logs · p pause/resume · K kill · o open port · g disk · r refresh · Esc close"
-              : "/ search · Enter details · u start · d stop · U update project · D down project · e edit compose · f folder · x remove · L logs · p pause/resume · K kill · o open port · g disk · r refresh · Esc close"
+              ? strings.t("panel.hintGrouped", "/ search · Enter/→ open · ← close · u start · d stop · U update project · D down project · e edit compose · f folder · x remove · L logs · p pause/resume · K kill · o open port · g disk · r refresh · Esc close")
+              : strings.t("panel.hintFlat", "/ search · Enter details · u start · d stop · U update project · D down project · e edit compose · f folder · x remove · L logs · p pause/resume · K kill · o open port · g disk · r refresh · Esc close")
             color: root.faint
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -1176,7 +1190,7 @@ Panel {
       // must never be the thing that deletes anything.
       selectedIndex: 0
       message: root.confirmMessage
-      cancelText: "Cancel"
+      cancelText: strings.t("confirm.cancel", "Cancel")
       confirmText: root.confirmButton
       foreground: root.foreground
       fontFamily: root.fontFamily

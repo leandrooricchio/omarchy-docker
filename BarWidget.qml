@@ -17,6 +17,15 @@ BarWidget {
   id: root
   moduleName: "io.github.leandrooricchio.docker"
 
+  // The plugin's own catalogs (i18n/<language>.json), following Setup >
+  // Language live. Model.js takes `tr` wherever it words something.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  readonly property var tr: ({
+    t: function(key, english) { return strings.t(key, english) },
+    tn: function(key, count, english) { return strings.tn(key, count, english) },
+    formatNumber: function(value, decimals) { return Commons.I18n.formatNumber(value, decimals) }
+  })
+
   readonly property string ctlPath: String(Qt.resolvedUrl("bin/omarchy-docker-ctl")).replace(/^file:\/\//, "")
 
   property var rows: []
@@ -62,8 +71,8 @@ BarWidget {
   readonly property bool notificationsEnabled: root.setting("notifications", true) !== false
 
   readonly property string tooltip: root.listError !== ""
-    ? Model.errorText(root.listError)
-    : Model.summary(root.rows)
+    ? Model.errorText(root.listError, root.tr)
+    : Model.summary(root.rows, root.tr)
 
   // State the panel mirrors, by the name it carries on both sides. The panel
   // is a separately loaded component, so each name is checked rather than
@@ -141,7 +150,7 @@ BarWidget {
       // through the helper, which lets one bar per change through: every
       // monitor has its own bar polling docker and seeing the same change
       Quickshell.execDetached([root.ctlPath, "notify", changes[i].name + "|" + changes[i].reason,
-        title, Model.notificationText(changes[i])])
+        title, Model.notificationText(changes[i], root.tr)])
     }
   }
 

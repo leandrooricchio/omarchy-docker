@@ -355,4 +355,41 @@ assert.deepStrictEqual(Model.attentionChanges(before, after, { a: true, "project
 assert.deepStrictEqual(Model.attentionChanges(after, after, {}), [])
 assert.strictEqual(Model.notificationText({ reason: "exited:1" }), "Exited with code 1")
 
+// translations: every worded string goes through tr, and every catalog
+// carries every key the code asks for
+const fs = require("fs")
+const path = require("path")
+const fakeTr = {
+  t: (key, english) => "[" + key + "]",
+  tn: (key, count, english) => "[" + key + ":" + count + "]",
+  formatNumber: (value, decimals) => "n" + Number(value).toFixed(decimals)
+}
+assert.strictEqual(Model.summary([], fakeTr), "[summary.none]")
+assert.strictEqual(Model.summary([{ state: "running" }, { state: "exited" }], fakeTr), "[summary.running:1] · [summary.stopped:1]")
+assert.strictEqual(Model.errorText("docker-missing", fakeTr), "[error.docker-missing]")
+assert.strictEqual(Model.errorText("not-removable:paused", fakeTr), "[error.notRemovable.paused]")
+assert.strictEqual(Model.rowActions({ state: "exited" }, fakeTr)[0].tooltip, "[action.start]")
+assert.strictEqual(Model.formatBytes(1536, fakeTr), "n1.50 KiB")
+assert.strictEqual(Model.fill("%1 of %2", "a", "b"), "a of b")
+
+const i18nDir = path.join(__dirname, "..", "i18n")
+const en = JSON.parse(fs.readFileSync(path.join(i18nDir, "en.json"), "utf8"))
+const sources = ["Model.js", "Panel.qml", "BarWidget.qml"].map(f => fs.readFileSync(path.join(__dirname, "..", f), "utf8")).join("\n")
+const usedKeys = new Set()
+for (const m of sources.matchAll(/\bT\(tr, "([^"]+)"/g)) usedKeys.add(m[1])
+for (const m of sources.matchAll(/\bTN\(tr, "([^"]+)"/g)) usedKeys.add(m[1])
+for (const m of sources.matchAll(/strings\.tn?\("([^"]+)"/g)) usedKeys.add(m[1])
+for (const code of Object.keys(Model.ERRORS)) usedKeys.add("error." + code)
+for (const key of usedKeys) if (!key.endsWith(".")) assert.ok(key in en, "en.json is missing " + key)
+for (const file of fs.readdirSync(i18nDir)) {
+  const catalog = JSON.parse(fs.readFileSync(path.join(i18nDir, file), "utf8"))
+  for (const key of Object.keys(en)) assert.ok(key in catalog, file + " is missing " + key)
+  for (const [key, value] of Object.entries(catalog)) {
+    const english = en[key]
+    const holes = v => (JSON.stringify(v).match(/%\d/g) || []).sort().join()
+    if (typeof english === "string" && typeof value === "string")
+      assert.strictEqual(holes(value), holes(english), file + " " + key + " keeps the same %N placeholders")
+  }
+}
+
 console.log("All Model.js tests passed")

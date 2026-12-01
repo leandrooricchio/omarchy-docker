@@ -54,6 +54,32 @@ function toFloat(value, fallback) {
   return isFinite(parsed) ? parsed : fallback
 }
 
+// Wording goes through `tr` when the panel passes one: an object with t(key,
+// english), tn(key, count, english) and formatNumber(value, decimals), backed
+// by the plugin's i18n catalogs. Without it (the Node tests) it is English.
+function T(tr, key, english) {
+  return tr && typeof tr.t === "function" ? tr.t(key, english) : english
+}
+
+function TN(tr, key, count, one, other) {
+  var english = count === 1 ? one : other
+  return tr && typeof tr.tn === "function" ? tr.tn(key, count, english) : english
+}
+
+// "%1 of %2" with its arguments filled in, in order.
+function fill(text) {
+  var args = arguments
+  return String(text).replace(/%(\d)/g, function(match, n) {
+    var value = args[Number(n)]
+    return value === undefined ? match : String(value)
+  })
+}
+
+function num(tr, value, decimals) {
+  if (tr && typeof tr.formatNumber === "function") return tr.formatNumber(value, decimals || 0)
+  return decimals ? Number(value).toFixed(decimals) : String(Math.round(Number(value)))
+}
+
 // -------------------------------------------------------------------- states
 
 // What docker's container states actually permit. A single running/stopped
@@ -170,10 +196,10 @@ function findRow(rows, name) {
 // docker's own status string is already the best description of a running
 // container ("Up 13 minutes"); only the created case, which docker leaves
 // blank, needs help.
-function statusText(row) {
+function statusText(row, tr) {
   if (!row) return ""
   if (row.status) return row.status
-  return row.state === "created" ? "Created" : row.state
+  return row.state === "created" ? T(tr, "status.created", "Created") : row.state
 }
 
 // -------------------------------------------------------------------- stats
@@ -266,11 +292,11 @@ function totalStats(byName, nproc, memTotalBytes) {
   }
 }
 
-function formatPercent(value) {
-  return Math.round(Number(value) || 0) + "%"
+function formatPercent(value, tr) {
+  return fill(T(tr, "format.percent", "%1%"), num(tr, Math.round(Number(value) || 0)))
 }
 
-function formatBytes(value) {
+function formatBytes(value, tr) {
   var bytes = Math.max(0, Number(value) || 0)
   var units = ["B", "KiB", "MiB", "GiB", "TiB"]
   var unit = 0
@@ -279,7 +305,7 @@ function formatBytes(value) {
     unit++
   }
   var precision = bytes >= 100 || unit === 0 ? 0 : (bytes >= 10 ? 1 : 2)
-  return bytes.toFixed(precision) + " " + units[unit]
+  return num(tr, bytes, precision) + " " + units[unit]
 }
 
 // ------------------------------------------------------------------- actions
@@ -289,38 +315,38 @@ function formatBytes(value) {
 // it" without opening the row first. Remove is offered only where docker
 // will actually allow it, so no click here can ask to destroy a container
 // that is still doing something.
-function rowActions(row) {
+function rowActions(row, tr) {
   if (!row) return []
   var rules = stateRules(row.state)
   var actions = []
   if (rules.stopRestart) {
-    actions.push({ id: "restart", icon: GLYPH.restart, tooltip: "Restart", urgent: false })
-    actions.push({ id: "stop", icon: GLYPH.stop, tooltip: "Stop", urgent: true })
+    actions.push({ id: "restart", icon: GLYPH.restart, tooltip: T(tr, "action.restart", "Restart"), urgent: false })
+    actions.push({ id: "stop", icon: GLYPH.stop, tooltip: T(tr, "action.stop", "Stop"), urgent: true })
   }
-  if (rules.start) actions.push({ id: "start", icon: GLYPH.start, tooltip: "Start", urgent: false })
-  if (rules.remove) actions.push({ id: "remove", icon: GLYPH.remove, tooltip: "Remove container…", urgent: true })
+  if (rules.start) actions.push({ id: "start", icon: GLYPH.start, tooltip: T(tr, "action.start", "Start"), urgent: false })
+  if (rules.remove) actions.push({ id: "remove", icon: GLYPH.remove, tooltip: T(tr, "action.remove", "Remove container…"), urgent: true })
   return actions
 }
 
 // Everything that does not earn a permanent row button — shown once a row
 // is expanded. Built from the container's state, so it never offers
 // something docker would refuse.
-function rowMenuActions(row) {
+function rowMenuActions(row, tr) {
   if (!row) return []
   var rules = stateRules(row.state)
   var items = []
 
-  items.push({ id: "logs", icon: GLYPH.logs, label: "View logs" })
-  if (row.running) items.push({ id: "shell", icon: GLYPH.shell, label: "Open a shell" })
-  if (rules.pause) items.push({ id: "pause", icon: GLYPH.pause, label: "Pause" })
-  if (rules.unpause) items.push({ id: "unpause", icon: GLYPH.play, label: "Resume" })
-  if (rules.kill) items.push({ id: "kill", icon: GLYPH.kill, label: "Kill now", urgent: true })
+  items.push({ id: "logs", icon: GLYPH.logs, label: T(tr, "action.logs", "View logs") })
+  if (row.running) items.push({ id: "shell", icon: GLYPH.shell, label: T(tr, "action.shell", "Open a shell") })
+  if (rules.pause) items.push({ id: "pause", icon: GLYPH.pause, label: T(tr, "action.pause", "Pause") })
+  if (rules.unpause) items.push({ id: "unpause", icon: GLYPH.play, label: T(tr, "action.unpause", "Resume") })
+  if (rules.kill) items.push({ id: "kill", icon: GLYPH.kill, label: T(tr, "action.kill", "Kill now"), urgent: true })
 
   // A published port survives a stop, but nothing is listening on it, so
   // the entry is offered only while the container is actually running.
   var ports = Array.isArray(row.ports) ? row.ports : []
   for (var i = 0; row.running && i < ports.length && i < 8; i++) {
-    items.push({ id: "open", icon: GLYPH.web, label: "Open port " + ports[i].host, arg: String(ports[i].host) })
+    items.push({ id: "open", icon: GLYPH.web, label: fill(T(tr, "action.openPort", "Open port %1"), ports[i].host), arg: String(ports[i].host) })
   }
 
   return items
@@ -331,21 +357,21 @@ function rowMenuActions(row) {
 // compose project, restart count, and ports are only interesting once you
 // have already decided to look closer, so they live in expandedMeta/the
 // expanded row instead of crowding the list.
-function rowStatLine(row, stat) {
+function rowStatLine(row, stat, tr) {
   if (!stat) return ""
-  return "cpu " + formatPercent(stat.cpuPercent) + " · " + formatBytes(stat.memUsedBytes)
+  return fill(T(tr, "row.stats", "cpu %1 · %2"), formatPercent(stat.cpuPercent, tr), formatBytes(stat.memUsedBytes, tr))
 }
 
 // The extra context shown only once a row is expanded: health (while it
 // means something — active and not a plain "healthy"), compose project,
 // restart count. Ports get their own line next to this, since there can be
 // several.
-function expandedMeta(row) {
+function expandedMeta(row, tr) {
   if (!row) return ""
   var parts = []
   if (row.active && row.health && row.health !== "healthy") parts.push(row.health)
   if (row.project) parts.push(row.project)
-  if (row.restarts > 0) parts.push(row.restarts + (row.restarts === 1 ? " restart" : " restarts"))
+  if (row.restarts > 0) parts.push(fill(TN(tr, "row.restarts", row.restarts, "%1 restart", "%1 restarts"), row.restarts))
   return parts.join(" · ")
 }
 
@@ -430,7 +456,7 @@ function groupIndexOf(items, key) {
 // open the project's compose files and the folder they are in, whatever
 // state it is in, and come first so the lifecycle buttons keep their places
 // at the end of the row.
-function groupActions(rows) {
+function groupActions(rows, tr) {
   var list = Array.isArray(rows) ? rows : []
   var canStart = false
   var anyUp = false
@@ -440,10 +466,10 @@ function groupActions(rows) {
     if (rules.stopRestart) anyUp = true
   }
   var actions = []
-  if (canStart) actions.push({ id: "start", icon: GLYPH.start, tooltip: "Start all", urgent: false })
+  if (canStart) actions.push({ id: "start", icon: GLYPH.start, tooltip: T(tr, "group.startAll", "Start all"), urgent: false })
   if (anyUp) {
-    actions.push({ id: "restart", icon: GLYPH.restart, tooltip: "Restart all", urgent: false })
-    actions.push({ id: "stop", icon: GLYPH.stop, tooltip: "Stop all", urgent: true })
+    actions.push({ id: "restart", icon: GLYPH.restart, tooltip: T(tr, "group.restartAll", "Restart all"), urgent: false })
+    actions.push({ id: "stop", icon: GLYPH.stop, tooltip: T(tr, "group.stopAll", "Stop all"), urgent: true })
   }
   return actions
 }
@@ -453,18 +479,18 @@ function groupActions(rows) {
 // What an open project offers under its header: its compose files, their
 // folder, pulling new images and recreating what changed, and taking the
 // whole project down. None of it depends on the project's state.
-function groupMenuActions(rows) {
+function groupMenuActions(rows, tr) {
   var list = Array.isArray(rows) ? rows : []
   if (list.length === 0) return []
   return [
-    { id: "edit", icon: GLYPH.edit, label: "Edit compose file", urgent: false },
-    { id: "folder", icon: GLYPH.folder, label: "Open project folder", urgent: false },
-    { id: "update", icon: GLYPH.update, label: "Pull images and recreate", urgent: false },
-    { id: "down", icon: GLYPH.down, label: "Take the project down…", urgent: true }
+    { id: "edit", icon: GLYPH.edit, label: T(tr, "group.edit", "Edit compose file"), urgent: false },
+    { id: "folder", icon: GLYPH.folder, label: T(tr, "group.folder", "Open project folder"), urgent: false },
+    { id: "update", icon: GLYPH.update, label: T(tr, "group.update", "Pull images and recreate"), urgent: false },
+    { id: "down", icon: GLYPH.down, label: T(tr, "group.down", "Take the project down…"), urgent: true }
   ]
 }
 
-function groupStatLine(rows, statsByName) {
+function groupStatLine(rows, statsByName, tr) {
   var list = Array.isArray(rows) ? rows : []
   var stats = statsByName || {}
   var cpu = 0
@@ -478,7 +504,7 @@ function groupStatLine(rows, statsByName) {
     seen++
   }
   if (seen === 0) return ""
-  return rowStatLine(null, { cpuPercent: cpu, memUsedBytes: mem })
+  return rowStatLine(null, { cpuPercent: cpu, memUsedBytes: mem }, tr)
 }
 
 function clampIndex(index, length) {
@@ -486,29 +512,29 @@ function clampIndex(index, length) {
   return Math.max(0, Math.min(length - 1, index))
 }
 
-function busyLabel(action) {
+function busyLabel(action, tr) {
   switch (action) {
-    case "start": return "Starting…"
-    case "stop": return "Stopping…"
-    case "restart": return "Restarting…"
-    case "pause": return "Pausing…"
-    case "unpause": return "Resuming…"
-    case "kill": return "Killing…"
-    case "remove": return "Removing…"
-    case "update": return "Pulling and recreating…"
-    case "up": return "Bringing up…"
-    case "pull": return "Pulling images…"
-    case "down": return "Taking down…"
-    case "prune": return "Cleaning up…"
-    default: return "Working…"
+    case "start": return T(tr, "busy.start", "Starting…")
+    case "stop": return T(tr, "busy.stop", "Stopping…")
+    case "restart": return T(tr, "busy.restart", "Restarting…")
+    case "pause": return T(tr, "busy.pause", "Pausing…")
+    case "unpause": return T(tr, "busy.unpause", "Resuming…")
+    case "kill": return T(tr, "busy.kill", "Killing…")
+    case "remove": return T(tr, "busy.remove", "Removing…")
+    case "update": return T(tr, "busy.update", "Pulling and recreating…")
+    case "up": return T(tr, "busy.up", "Bringing up…")
+    case "pull": return T(tr, "busy.pull", "Pulling images…")
+    case "down": return T(tr, "busy.down", "Taking down…")
+    case "prune": return T(tr, "busy.prune", "Cleaning up…")
+    default: return T(tr, "busy.other", "Working…")
   }
 }
 
 // -------------------------------------------------------------------- summary
 
-function summary(rows) {
+function summary(rows, tr) {
   var list = Array.isArray(rows) ? rows : []
-  if (list.length === 0) return "No containers"
+  if (list.length === 0) return T(tr, "summary.none", "No containers")
 
   var running = 0, restarting = 0, paused = 0
   for (var i = 0; i < list.length; i++) {
@@ -519,10 +545,10 @@ function summary(rows) {
   var stopped = list.length - running - restarting - paused
 
   var parts = []
-  if (running > 0) parts.push(running + " running")
-  if (restarting > 0) parts.push(restarting + " restarting")
-  if (paused > 0) parts.push(paused + " paused")
-  if (stopped > 0) parts.push(stopped + " stopped")
+  if (running > 0) parts.push(fill(TN(tr, "summary.running", running, "%1 running", "%1 running"), num(tr, running)))
+  if (restarting > 0) parts.push(fill(TN(tr, "summary.restarting", restarting, "%1 restarting", "%1 restarting"), num(tr, restarting)))
+  if (paused > 0) parts.push(fill(TN(tr, "summary.paused", paused, "%1 paused", "%1 paused"), num(tr, paused)))
+  if (stopped > 0) parts.push(fill(TN(tr, "summary.stopped", stopped, "%1 stopped", "%1 stopped"), num(tr, stopped)))
   return parts.join(" · ")
 }
 
@@ -562,23 +588,23 @@ function parseDisk(raw) {
   return out
 }
 
-function diskLabel(kind) {
+function diskLabel(kind, tr) {
   switch (kind) {
-    case "images": return "Images"
-    case "containers": return "Containers"
-    case "volumes": return "Volumes"
-    case "buildcache": return "Build cache"
+    case "images": return T(tr, "disk.images", "Images")
+    case "containers": return T(tr, "disk.containers", "Containers")
+    case "volumes": return T(tr, "disk.volumes", "Volumes")
+    case "buildcache": return T(tr, "disk.buildcache", "Build cache")
     default: return kind
   }
 }
 
 // What a prune of each kind removes, said before it happens.
-function pruneMessage(kind, reclaimable) {
-  var free = reclaimable ? " Frees about " + reclaimable + "." : ""
+function pruneMessage(kind, reclaimable, tr) {
+  var free = reclaimable ? " " + fill(T(tr, "prune.frees", "Frees about %1."), reclaimable) : ""
   switch (kind) {
-    case "images": return "Remove every image no container uses? They can be pulled again." + free
-    case "containers": return "Remove every stopped container? Their images and volumes are kept." + free
-    case "buildcache": return "Clear the build cache? The next build starts from scratch." + free
+    case "images": return T(tr, "prune.images", "Remove every image no container uses? They can be pulled again.") + free
+    case "containers": return T(tr, "prune.containers", "Remove every stopped container? Their images and volumes are kept.") + free
+    case "buildcache": return T(tr, "prune.buildcache", "Clear the build cache? The next build starts from scratch.") + free
     default: return ""
   }
 }
@@ -623,68 +649,68 @@ function attentionChanges(prevRows, rows, skip) {
   return out
 }
 
-function notificationText(change) {
+function notificationText(change, tr) {
   if (!change) return ""
-  if (change.reason === "unhealthy") return "Health check is failing"
-  if (change.reason === "dead") return "The container is dead"
-  if (change.reason === "restarting") return "Restarting in a loop"
-  if (change.reason.indexOf("exited:") === 0) return "Exited with code " + change.reason.slice(7)
+  if (change.reason === "unhealthy") return T(tr, "notify.unhealthy", "Health check is failing")
+  if (change.reason === "dead") return T(tr, "notify.dead", "The container is dead")
+  if (change.reason === "restarting") return T(tr, "notify.restarting", "Restarting in a loop")
+  if (change.reason.indexOf("exited:") === 0) return fill(T(tr, "notify.exited", "Exited with code %1"), change.reason.slice(7))
   return ""
 }
 
 // The helper speaks in short codes so the panel owns the wording.
-function errorText(code) {
-  switch (clean(code)) {
-    case "": return ""
-    case "docker-missing": return "Docker is not installed"
-    case "daemon-unreachable": return "Docker daemon is not running"
-    case "docker-permission": return "No permission on Docker's socket"
-    case "no-container": return "No container given"
-    case "no-such-container": return "Container no longer exists"
-    case "container-not-running": return "Start the container first"
-    case "terminal-missing": return "No terminal launcher found"
-    case "browser-missing": return "No browser launcher found"
-    case "start-failed": return "Could not start the container"
-    case "stop-failed": return "Could not stop the container"
-    case "restart-failed": return "Could not restart the container"
-    case "pause-failed": return "Could not pause the container"
-    case "unpause-failed": return "Could not resume the container"
-    case "kill-failed": return "Could not kill the container"
-    case "remove-failed": return "Could not remove the container"
-    case "no-project": return "No compose project given"
-    case "compose-missing": return "Docker Compose is not installed"
-    case "group-start-failed": return "Could not start the project"
-    case "group-stop-failed": return "Could not stop the project"
-    case "group-restart-failed": return "Could not restart the project"
-    case "group-update-failed": return "Could not update the project"
-    case "group-up-failed": return "Could not bring the project up"
-    case "group-pull-failed": return "Could not pull the project's images"
-    case "group-down-failed": return "Could not take the project down"
-    case "no-working-dir": return "The project's folder no longer exists"
-    case "no-prune-kind": return "Nothing to clean up"
-    case "prune-failed": return "Could not clean up"
-    case "df-failed": return "Could not read Docker's disk usage"
-    case "compose-file-missing": return "The project's compose file no longer exists"
-    case "editor-missing": return "No editor launcher found"
-    case "file-manager-missing": return "No file manager found"
-    case "group-folder-failed": return "Could not open the project folder"
-    case "group-edit-failed": return "Could not open the compose file"
-    case "unknown-command": return "Internal error: unknown command"
-    case "unknown-action": return "Internal error: unknown action"
-    default:
-      var text = clean(code)
-      // The helper forwards docker's own first line for anything it cannot
-      // name, plus `not-removable:<state>` for a state docker will not
-      // let go.
-      if (text.indexOf("not-removable:") === 0) {
-        var state = text.slice("not-removable:".length)
-        if (state === "paused") return "Unpause the container before removing it"
-        if (state === "restarting") return "The container is restarting — stop it first"
-        if (state === "running") return "Stop the container before removing it"
-        return "Docker will not remove a container in state \"" + state + "\""
-      }
-      return text
+var ERRORS = {
+  "docker-missing": "Docker is not installed",
+  "daemon-unreachable": "Docker daemon is not running",
+  "docker-permission": "No permission on Docker's socket",
+  "no-container": "No container given",
+  "no-such-container": "Container no longer exists",
+  "container-not-running": "Start the container first",
+  "terminal-missing": "No terminal launcher found",
+  "browser-missing": "No browser launcher found",
+  "start-failed": "Could not start the container",
+  "stop-failed": "Could not stop the container",
+  "restart-failed": "Could not restart the container",
+  "pause-failed": "Could not pause the container",
+  "unpause-failed": "Could not resume the container",
+  "kill-failed": "Could not kill the container",
+  "remove-failed": "Could not remove the container",
+  "no-project": "No compose project given",
+  "compose-missing": "Docker Compose is not installed",
+  "group-start-failed": "Could not start the project",
+  "group-stop-failed": "Could not stop the project",
+  "group-restart-failed": "Could not restart the project",
+  "group-update-failed": "Could not update the project",
+  "group-up-failed": "Could not bring the project up",
+  "group-pull-failed": "Could not pull the project's images",
+  "group-down-failed": "Could not take the project down",
+  "no-working-dir": "The project's folder no longer exists",
+  "no-prune-kind": "Nothing to clean up",
+  "prune-failed": "Could not clean up",
+  "df-failed": "Could not read Docker's disk usage",
+  "compose-file-missing": "The project's compose file no longer exists",
+  "editor-missing": "No editor launcher found",
+  "file-manager-missing": "No file manager found",
+  "group-folder-failed": "Could not open the project folder",
+  "group-edit-failed": "Could not open the compose file",
+  "unknown-command": "Internal error: unknown command",
+  "unknown-action": "Internal error: unknown action"
+}
+
+function errorText(code, tr) {
+  var text = clean(code)
+  if (text === "") return ""
+  if (Object.prototype.hasOwnProperty.call(ERRORS, text)) return T(tr, "error." + text, ERRORS[text])
+  // The helper forwards docker's own first line for anything it cannot
+  // name, plus `not-removable:<state>` for a state docker will not let go.
+  if (text.indexOf("not-removable:") === 0) {
+    var state = text.slice("not-removable:".length)
+    if (state === "paused") return T(tr, "error.notRemovable.paused", "Unpause the container before removing it")
+    if (state === "restarting") return T(tr, "error.notRemovable.restarting", "The container is restarting — stop it first")
+    if (state === "running") return T(tr, "error.notRemovable.running", "Stop the container before removing it")
+    return fill(T(tr, "error.notRemovable.other", "Docker will not remove a container in state \"%1\""), state)
   }
+  return text
 }
 
 if (typeof module !== "undefined") {
@@ -695,6 +721,7 @@ if (typeof module !== "undefined") {
     FIELDS: FIELDS,
     GLYPH: GLYPH,
     clean: clean,
+    fill: fill,
     clip: clip,
     stateRules: stateRules,
     healthOf: healthOf,
@@ -730,6 +757,7 @@ if (typeof module !== "undefined") {
     busyLabel: busyLabel,
     summary: summary,
     attentionCount: attentionCount,
+    ERRORS: ERRORS,
     errorText: errorText
   }
 }
