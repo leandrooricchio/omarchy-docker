@@ -7,7 +7,7 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "io.github.majkelll.omarchy-docker"
+  moduleName: "leandro.docker"
 
   property var anchorItem: null
   property var hostWidget: null
@@ -19,6 +19,7 @@ Panel {
   property int statsNproc: 1
   property double statsMemTotalBytes: 0
   property string listError: ""
+  property int listTruncatedAt: 0
   property string actionError: ""
   property string busyAction: ""
   property string busyName: ""
@@ -354,6 +355,8 @@ Panel {
       spacing: Style.spacing.controlGap
 
       Text {
+
+        textFormat: Text.PlainText
         text: banner.glyph
         color: banner.tone
         font.family: root.fontFamily
@@ -367,6 +370,8 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
 
         Text {
+
+          textFormat: Text.PlainText
           width: parent.width
           text: banner.title
           color: banner.tone
@@ -377,6 +382,8 @@ Panel {
         }
 
         Text {
+
+          textFormat: Text.PlainText
           width: parent.width
           visible: text !== ""
           text: banner.detail
@@ -398,6 +405,8 @@ Panel {
     spacing: Style.spacing.xxs
 
     Text {
+
+      textFormat: Text.PlainText
       text: parent.label
       color: root.dim
       font.family: root.fontFamily
@@ -406,6 +415,7 @@ Panel {
       font.letterSpacing: 1.0
     }
     Text {
+      textFormat: Text.PlainText
       text: parent.value
       color: root.foreground
       font.family: root.fontFamily
@@ -481,12 +491,13 @@ Panel {
 
           PanelHero {
             title: "Docker"
-            meta: Model.summary(root.rows)
+            meta: Model.summary(root.rows) + (root.listTruncatedAt > 0 ? " · first " + root.listTruncatedAt + " shown" : "")
             foreground: root.foreground
             fontFamily: root.fontFamily
 
             iconComponent: Component {
               Text {
+                textFormat: Text.PlainText
                 text: Model.GLYPH.docker
                 color: root.listError !== ""
                   ? Color.urgent
@@ -528,6 +539,8 @@ Panel {
           }
 
           Text {
+
+            textFormat: Text.PlainText
             visible: text !== ""
             width: parent.width
             text: Model.errorText(root.actionError)
@@ -554,6 +567,8 @@ Panel {
           }
 
           Text {
+
+            textFormat: Text.PlainText
             visible: root.rows.length === 0 && root.listError === ""
             text: "No containers found"
             color: root.dim
@@ -620,6 +635,8 @@ Panel {
                     implicitHeight: groupLabels.implicitHeight
 
                     Text {
+
+                      textFormat: Text.PlainText
                       id: chevron
                       text: rowEntry.isGroup && rowEntry.entry.expanded ? Model.GLYPH.expanded : Model.GLYPH.collapsed
                       color: root.colorForGroup(rowEntry.groupRows)
@@ -640,6 +657,8 @@ Panel {
                       spacing: Style.spacing.xxs
 
                       Text {
+
+                        textFormat: Text.PlainText
                         id: groupTitle
                         width: parent.width
                         text: rowEntry.groupKey
@@ -651,6 +670,8 @@ Panel {
                       }
 
                       Text {
+
+                        textFormat: Text.PlainText
                         width: parent.width
                         readonly property string statLine: Model.groupStatLine(rowEntry.groupRows, root.stats)
                         text: rowEntry.busy
@@ -708,6 +729,8 @@ Panel {
                     implicitHeight: labels.implicitHeight
 
                     Text {
+
+                      textFormat: Text.PlainText
                       id: dot
                       text: rowEntry.expanded ? "󰅀" : "●"
                       color: root.colorForRow(rowEntry.row)
@@ -728,6 +751,8 @@ Panel {
                       spacing: Style.spacing.xxs
 
                       Text {
+
+                        textFormat: Text.PlainText
                         id: titleText
                         width: parent.width
                         text: rowEntry.row.name
@@ -739,6 +764,8 @@ Panel {
                       }
 
                       Text {
+
+                        textFormat: Text.PlainText
                         width: parent.width
                         // Up-time and live CPU/RAM only — health, project,
                         // restarts, and ports are for the expanded row.
@@ -784,6 +811,8 @@ Panel {
                   spacing: Style.spacing.sm
 
                   Text {
+
+                    textFormat: Text.PlainText
                     width: parent.width
                     text: rowEntry.row.image
                     color: root.dim
@@ -793,6 +822,8 @@ Panel {
                   }
 
                   Text {
+
+                    textFormat: Text.PlainText
                     width: parent.width
                     visible: text !== ""
                     text: Model.expandedMeta(rowEntry.row)
@@ -803,6 +834,8 @@ Panel {
                   }
 
                   Text {
+
+                    textFormat: Text.PlainText
                     width: parent.width
                     visible: text !== ""
                     text: rowEntry.row.ports.length > 0
@@ -838,6 +871,8 @@ Panel {
           }
 
           Text {
+
+            textFormat: Text.PlainText
             text: root.groupByProject
               ? "Enter/→ open · ← close · u up · d down · e edit compose · f project folder · x remove · L logs · p pause/resume · K kill · o open port · r refresh · Esc close"
               : "Enter details · u up · d down · e edit compose · f project folder · x remove · L logs · p pause/resume · K kill · o open port · r refresh · Esc close"

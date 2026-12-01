@@ -299,4 +299,11 @@ assert.strictEqual(Model.groupStatLine(collapsed[1].rows, groupStats), "cpu 13% 
 assert.strictEqual(Model.groupStatLine(collapsed[1].rows, {}), "")
 assert.strictEqual(Model.groupStatLine(collapsed[1].rows, undefined), "")
 
+// a list the helper cut short says where it stopped, and the marker is never a row
+const truncatedRaw = "web\x1fnginx\x1frunning\x1fUp 1 hour\x1f\x1f\x1f0\x1f\n#truncated\x1f200\n"
+assert.strictEqual(Model.listTruncatedAt(truncatedRaw), 200)
+assert.strictEqual(Model.parseList(truncatedRaw).length, 1)
+assert.strictEqual(Model.listTruncatedAt("web\x1fnginx\x1frunning\x1fUp\x1f\x1f\x1f0\x1f\n"), 0)
+assert.strictEqual(Model.listTruncatedAt(""), 0)
+
 console.log("All Model.js tests passed")

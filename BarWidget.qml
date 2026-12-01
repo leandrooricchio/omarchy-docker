@@ -14,7 +14,7 @@ import "Model.js" as Model
 // omarchy-keymaps' BarWidget does it.
 BarWidget {
   id: root
-  moduleName: "io.github.majkelll.omarchy-docker"
+  moduleName: "leandro.docker"
 
   readonly property string ctlPath: String(Qt.resolvedUrl("bin/omarchy-docker-ctl")).replace(/^file:\/\//, "")
 
@@ -23,6 +23,7 @@ BarWidget {
   property int statsNproc: 1
   property double statsMemTotalBytes: 0
   property string listError: ""
+  property int listTruncatedAt: 0
   property string actionError: ""
   property string busyAction: ""
   property string busyName: ""
@@ -50,7 +51,7 @@ BarWidget {
   // is a separately loaded component, so each name is checked rather than
   // assumed present.
   readonly property var mirroredProperties: ["bar", "settings", "rows", "stats",
-    "statsNproc", "statsMemTotalBytes", "listError", "actionError",
+    "statsNproc", "statsMemTotalBytes", "listError", "listTruncatedAt", "actionError",
     "busyAction", "busyName", "busyGroup", "groupByProject", "pendingRemove"]
 
   function injectPanel() {
@@ -81,10 +82,12 @@ BarWidget {
   function applyList(text, code) {
     if (code !== 0) {
       root.listError = Model.clean(text) || "daemon-unreachable"
+      root.listTruncatedAt = 0
       root.rows = []
     } else {
       root.listError = ""
       root.rows = Model.parseList(text)
+      root.listTruncatedAt = Model.listTruncatedAt(text)
     }
     root.injectPanel()
   }
@@ -286,7 +289,7 @@ BarWidget {
   implicitHeight: button.implicitHeight
 
   IpcHandler {
-    target: "io.github.majkelll.omarchy-docker"
+    target: "leandro.docker"
     function list(): string { return Model.summary(root.rows) }
     function refresh(): void { root.refreshList() }
     function open(): void { root.open() }

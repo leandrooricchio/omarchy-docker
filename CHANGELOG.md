@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0 - 2026-12-01
+
+- Now its own plugin: the id is `leandro.docker` (was
+  `io.github.majkelll.omarchy-docker`), so the IPC target and the plugin
+  folder name change with it. Remove the old plugin before adding this one.
+- The panel no longer blinks and jumps to the top on every refresh, and
+  scrolling with the mouse no longer fights the row under the pointer: only
+  keyboard moves scroll the list to the cursor.
+- More than 200 containers no longer reads as an unreachable daemon; the
+  list shows the first 200 and says so in the header.
+- Open port uses the address docker bound the port to, so a port published
+  on one LAN address or on `::1` opens there rather than on 127.0.0.1.
+- Every text in the panel is plain text: a docker error or label that looks
+  like HTML is shown as written, never rendered.
+- CI runs with a read-only token.
+
 ## 1.3.0 - 2026-10-01
 
 - Folder button on every compose project header, next to Edit: opens the

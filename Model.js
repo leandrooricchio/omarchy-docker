@@ -149,6 +149,13 @@ function parseList(raw) {
   return rows
 }
 
+// The helper ends a list it had to cut short with "#truncated\x1f<cap>";
+// this returns the cap, or 0 when every container was listed.
+function listTruncatedAt(raw) {
+  var m = /(?:^|\n)#truncated\x1f(\d+)/.exec(String(raw || "").slice(0, MAX_INPUT))
+  return m ? parseInt(m[1], 10) : 0
+}
+
 function findRow(rows, name) {
   var list = Array.isArray(rows) ? rows : []
   for (var i = 0; i < list.length; i++) if (list[i].name === name) return list[i]
@@ -552,6 +559,7 @@ if (typeof module !== "undefined") {
     needsAttention: needsAttention,
     parsePorts: parsePorts,
     parseList: parseList,
+    listTruncatedAt: listTruncatedAt,
     findRow: findRow,
     statusText: statusText,
     parseMemString: parseMemString,

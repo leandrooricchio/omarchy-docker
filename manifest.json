@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "id": "io.github.majkelll.omarchy-docker",
+  "id": "leandro.docker",
   "name": "Docker",
-  "version": "1.3.0",
-  "author": "Majkelll",
+  "version": "2.0.0",
+  "author": "Leandro Oricchio",
   "license": "MIT",
   "description": "Everything you need for Docker in the bar, and nothing you don't: start, stop, restart, pause and remove containers, grouped by compose project with whole-project start/stop/restart and a one-click edit of the compose files or their folder in Files, view logs or open a shell, and watch live CPU/RAM per container and in total. No privileges asked for, nothing written to disk.",
   "kinds": [

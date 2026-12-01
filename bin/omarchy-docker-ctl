@@ -80,6 +80,18 @@ bounded_lines() {
   head -c "$MAX_BYTES" | head -n "$1"
 }
 
+# Runs a docker read through bounded_lines and fails only when docker did.
+# Cutting a long read short makes the writer die of SIGPIPE (141); under
+# pipefail that used to fail the whole read, so a host with more than the
+# cap of containers was reported as an unreachable daemon.
+capped_read() {
+  local max=$1
+  shift
+  "$@" 2>/dev/null | bounded_lines "$max"
+  local status=${PIPESTATUS[0]}
+  (( status == 0 || status == 141 ))
+}
+
 container_state() {
   docker inspect --format '{{.State.Status}}' -- "$1" 2>/dev/null
 }
@@ -92,11 +104,18 @@ cmd_list() {
   local tpl raw
   tpl="{{.Names}}${FS}{{.Image}}${FS}{{.State}}${FS}{{.Status}}${FS}{{.Label \"com.docker.compose.project\"}}${FS}{{.ID}}"
 
-  raw=$(docker ps -a --format "$tpl" 2>/dev/null | bounded_lines "$MAX_ROWS") || {
+  # One row past the cap, read only to learn that the cap was hit: the panel
+  # says so rather than leaving the rest out without a word.
+  raw=$(capped_read $((MAX_ROWS + 1)) docker ps -a --format "$tpl") || {
     diagnose_unreachable
     return
   }
   [[ -z $raw ]] && return 0
+  local truncated=0
+  if (( $(wc -l <<<"$raw") > MAX_ROWS )); then
+    truncated=1
+    raw=$(head -n "$MAX_ROWS" <<<"$raw")
+  fi
 
   # One batched inspect across every id, never one call per row — the
   # difference between this costing ~60ms and costing ~60ms times however
@@ -115,7 +134,7 @@ cmd_list() {
   if (( ${#ids[@]} > 0 )); then
     # A container removed between the two calls just drops out of the
     # enrichment map below; it is not a reason to fail the whole listing.
-    detail_raw=$(docker inspect --format "$detail_tpl" "${ids[@]}" 2>/dev/null | bounded_lines "$MAX_ROWS")
+    detail_raw=$(capped_read "$MAX_ROWS" docker inspect --format "$detail_tpl" "${ids[@]}")
   fi
 
   declare -A health_by=()
@@ -137,6 +156,8 @@ cmd_list() {
       "$name" "$image" "$state" "$status" "$project" \
       "${health_by[$name]:-}" "${restarts_by[$name]:-0}" "${ports_by[$name]:-}"
   done <<<"$raw"
+  (( truncated )) && printf '#truncated\x1f%s\n' "$MAX_ROWS"
+  return 0
 }
 
 # -------------------------------------------------------------------- stats
@@ -156,8 +177,8 @@ cmd_stats() {
   # regardless of how many containers exist, against tens of milliseconds
   # for `list`.
   local raw
-  raw=$(docker stats --no-stream --format "{{.Name}}${FS}{{.CPUPerc}}${FS}{{.MemUsage}}${FS}{{.MemPerc}}" 2>/dev/null \
-    | bounded_lines "$MAX_ROWS") || {
+  raw=$(capped_read "$MAX_ROWS" docker stats --no-stream \
+    --format "{{.Name}}${FS}{{.CPUPerc}}${FS}{{.MemUsage}}${FS}{{.MemPerc}}") || {
     diagnose_unreachable
     return
   }
@@ -237,9 +258,8 @@ cmd_group() {
 cmd_group_files() {
   local project=$1
   local raw
-  raw=$(docker ps -a --filter "label=com.docker.compose.project=${project}" \
-    --format '{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null \
-    | bounded_lines "$MAX_ROWS") || diagnose_unreachable
+  raw=$(capped_read "$MAX_ROWS" docker ps -a --filter "label=com.docker.compose.project=${project}" \
+    --format '{{.Label "com.docker.compose.project.config_files"}}') || diagnose_unreachable
 
   local line file parts=() files=()
   declare -A seen=()
@@ -365,7 +385,24 @@ cmd_open() {
   state=$(container_state "$name")
   [[ $state == "running" ]] || die "container-not-running"
 
-  local url="http://127.0.0.1:${port}"
+  # The address docker actually bound the port to, from `docker port`
+  # ("80/tcp -> 192.168.1.5:8080"). A wildcard bind is reached on loopback;
+  # a port bound to one address only answers there, so 127.0.0.1 would be a
+  # dead tab.
+  local host="" line addr
+  while IFS= read -r line; do
+    addr=${line##*-> }
+    [[ $addr == *":${port}" ]] || continue
+    host=${addr%:"${port}"}
+    break
+  done < <(docker port -- "$name" 2>/dev/null)
+  case "$host" in
+    "" | 0.0.0.0 | "[::]" | "::") host=127.0.0.1 ;;
+    \[*\]) ;;
+    *:*) host="[${host}]" ;;
+  esac
+
+  local url="http://${host}:${port}"
   if command -v omarchy-launch-browser >/dev/null 2>&1; then
     omarchy-launch-browser "$url" &
   elif command -v xdg-open >/dev/null 2>&1; then
