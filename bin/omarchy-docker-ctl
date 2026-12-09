@@ -78,23 +78,32 @@ diagnose_unreachable() {
 # notification about it in the next two minutes is the user's own doing.
 # Shared through the runtime directory because every monitor's bar polls on
 # its own and only one of them took the action.
+# Only ever the user's own runtime directory, never a shared one like /tmp:
+# there anyone could create the folder first and decide which notifications
+# are skipped. Fails, and markers are simply not kept, when there is none.
 notify_dir() {
-  local dir="${XDG_RUNTIME_DIR:-/tmp}/omarchy-docker-notified"
+  local base=${XDG_RUNTIME_DIR:-/run/user/$EUID}
+  [[ $base == /* && -d $base && -O $base ]] || return 1
+  local dir="$base/omarchy-docker-notified"
   mkdir -p -m 700 "$dir/acted" 2>/dev/null
+  [[ -d $dir && -O $dir && -O $dir/acted ]] || return 1
+  chmod 700 "$dir" 2>/dev/null
   printf '%s' "$dir"
 }
 
 mark_acted() {
-  local key
+  local key dir
+  dir=$(notify_dir) || return 0
   key=$(printf '%s' "$1" | sha1sum | cut -c1-40)
-  touch "$(notify_dir)/acted/$key" 2>/dev/null
+  touch "$dir/acted/$key" 2>/dev/null
   return 0
 }
 
 recently_acted() {
-  local key
+  local key dir
+  dir=$(notify_dir) || return 1
   key=$(printf '%s' "$1" | sha1sum | cut -c1-40)
-  [[ -n $(find "$(notify_dir)/acted/$key" -mmin -2 2>/dev/null) ]]
+  [[ -n $(find "$dir/acted/$key" -mmin -2 2>/dev/null) ]]
 }
 
 docker_do() {
@@ -622,7 +631,12 @@ cmd_notify() {
   [[ -n $project ]] && recently_acted "project:$project" && return 0
 
   local dir
-  dir=$(notify_dir)
+  # Without a private place to note it was sent, every bar would send its
+  # own copy; one notification per bar beats a marker others could plant.
+  if ! dir=$(notify_dir); then
+    notify-send --app-name=Docker --urgency=normal -- "$title" "$body"
+    return 0
+  fi
   find "$dir" -mindepth 1 -maxdepth 1 -name '[0-9a-f]*' -mmin +10 -exec rmdir {} + 2>/dev/null
   find "$dir/acted" -mindepth 1 -mmin +5 -delete 2>/dev/null
   local marker

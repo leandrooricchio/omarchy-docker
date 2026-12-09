@@ -297,10 +297,11 @@ Set these on the widget's entry in `~/.config/omarchy/shell.json`.
 - [Omarchy](https://omarchy.org/) with `omarchy-shell` (the Quickshell bar).
 - `docker` with the compose plugin (`docker compose`) for project actions,
   with your user already able to run it without elevated rights. That
-  usually means membership in the `docker` group:
-  `sudo usermod -aG docker $USER`, then a full log out and back in (a plain
-  `newgrp` in one terminal isn't enough — `omarchy-shell` keeps the group
-  membership it had when it started).
+  usually means membership in the `docker` group, set up as Docker's own
+  [Linux post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user)
+  describe, then a full log out and back in (a plain `newgrp` in one
+  terminal isn't enough — `omarchy-shell` keeps the group membership it had
+  when it started). The plugin never does this step for you.
 - From a base Omarchy install: `omarchy-launch-terminal` for logs and
   shells, `omarchy-launch-editor` for Edit, Nautilus (or `xdg-open`) for
   Folder, `omarchy-launch-browser` (or `xdg-open`) for ports, and
@@ -343,7 +344,7 @@ Set these on the widget's entry in `~/.config/omarchy/shell.json`.
   never runs with a file you were not shown.
 - **Nothing written to disk.** The panel keeps its state in memory. The one
   thing it writes is small marker files under `$XDG_RUNTIME_DIR` (memory,
-  cleared at logout): one per notification sent and one per container or
+  owner-only, cleared at logout; never a shared folder like `/tmp`): one per notification sent and one per container or
   project the panel acted on, so every monitor's bar notifies once and none
   of them about your own Stop. Markers expire within ten minutes.
 - **Nothing fetched by the plugin itself.** No telemetry. Every action is a

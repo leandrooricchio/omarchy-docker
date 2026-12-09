@@ -16,6 +16,9 @@ Update no longer trusts paths read from container labels.
 - IPC `updateGroup` now opens the popup and asks first, like `downGroup`.
   `upGroup` and `pullGroup`, which ran compose without asking, are gone, as
   are the helper's `group up` and `group pull`.
+- Notification markers live only in your own runtime directory, checked to
+  be yours; there is no fallback to the shared `/tmp`.
+- README: the docker-group setup links Docker's post-install guide.
 
 ## 2.0.0 - 2026-12-01
 
@@ -93,7 +96,7 @@ change with it. Remove the old plugin before adding this one.
 ## 1.0.1 - 2026-09-07
 
 - README: spell out the fix for "No permission on Docker's socket" —
-  `sudo usermod -aG docker $USER` plus a full re-login, not just a
+  membership in the `docker` group plus a full re-login, not just a
   `newgrp`. No code changes.
 
 ## 1.0.0 - 2026-08-31
