@@ -745,7 +745,7 @@ function parsePlan(text, target, kind) {
   kind = kind || "update"
   var lines = String(text === undefined || text === null ? "" : text).slice(0, MAX_INPUT).split("\n")
   var plan = { kind: kind, target: String(target || ""), project: String(target || ""),
-    dir: "", files: [], envs: [], also: [], services: [], containers: [], count: -1, token: "" }
+    dir: "", files: [], envs: [], also: [], services: [], containers: [], networks: [], count: -1, token: "" }
   for (var i = 0; i < lines.length && i < MAX_ROWS + 8; i++) {
     var cut = lines[i].indexOf("\x1f")
     if (cut < 0) continue
@@ -761,6 +761,7 @@ function parsePlan(text, target, kind) {
     else if (key === "also" && value !== "") plan.also.push(value)
     else if (key === "service" && value !== "") plan.services.push(value)
     else if (key === "container" && value !== "") plan.containers.push(value)
+    else if (key === "network" && value !== "") plan.networks.push(value)
     else if (key === "count" && /^\d+$/.test(value)) plan.count = parseInt(value, 10)
     else if (key === "#token") plan.token = value
   }
@@ -774,13 +775,20 @@ function parsePlan(text, target, kind) {
 // The most containers a Down confirmation names one by one.
 var DOWN_LIST_MAX = 12
 
-// The confirmation for Down, naming the containers it removes.
+// The confirmation for Down, naming the containers and networks it removes.
 function downMessage(plan, tr) {
-  var lines = [fill(T(tr, "confirm.down", "Take %1 down? These containers and its networks are removed; volumes and images are kept:"), plan.project), ""]
+  var lines = [fill(T(tr, "confirm.down", "Take %1 down? These containers and networks are removed; volumes and images are kept:"), plan.project), ""]
   var shown = Math.min(plan.containers.length, DOWN_LIST_MAX)
   for (var i = 0; i < shown; i++) lines.push(plan.containers[i])
   if (plan.containers.length > shown)
     lines.push(fill(T(tr, "confirm.down.more", "…and %1 more"), num(tr, plan.containers.length - shown)))
+  var networks = plan.networks || []
+  if (networks.length > 0) {
+    var nets = networks.slice(0, DOWN_LIST_MAX).join(", ")
+    if (networks.length > DOWN_LIST_MAX)
+      nets += " " + fill(T(tr, "confirm.down.more", "…and %1 more"), num(tr, networks.length - DOWN_LIST_MAX))
+    lines.push(fill(T(tr, "confirm.down.networks", "Networks: %1"), nets))
+  }
   return lines.join("\n")
 }
 

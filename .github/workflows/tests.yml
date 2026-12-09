@@ -262,15 +262,28 @@ jobs:
           plan=$(./bin/omarchy-docker-ctl group downplan odc-ci)
           echo "$plan"
           [[ $(grep -aP '^container\x1f' <<<"$plan" | cut -d$'\x1f' -f2 | tr '\n' ' ') == "odc-ci-db-1 odc-ci-web-1 " ]]
+          grep -qP '^network\x1fodc-ci_default$' <<<"$plan"
           t=$(grep -aP '^#token\x1f' <<<"$plan" | cut -d$'\x1f' -f2)
           [[ $(./bin/omarchy-docker-ctl group down odc-ci 1 2>&1) == "plan-unapproved" ]]
           docker run -d --name odc-ci-extra --label com.docker.compose.project=odc-ci \
             --label com.docker.compose.service=extra alpine:latest sleep 600
           [[ $(./bin/omarchy-docker-ctl group down odc-ci 1 "$t" 2>&1) == "plan-changed" ]]
           docker rm -f odc-ci-extra
-          # down removes the containers and keeps volumes
+          # a container from outside joined to the project's network after
+          # the plan: down removes the listed containers, but docker refuses
+          # the network rather than cutting the outsider off
+          docker run -d --name odc-ci-outsider --network odc-ci_default alpine:latest sleep 600
+          [[ $(./bin/omarchy-docker-ctl group down odc-ci 1 "$t" 2>&1) == *"active endpoints"* ]]
+          [[ -z $(docker ps -a --filter label=com.docker.compose.project=odc-ci -q) ]]
+          [[ $(docker inspect -f '{{.State.Running}}' odc-ci-outsider) == true ]]
+          docker rm -f odc-ci-outsider
+          docker compose -p odc-ci -f "$proj/compose.yaml" up -d
+          # down removes exactly the listed containers and networks, and
+          # keeps volumes
+          t=$(./bin/omarchy-docker-ctl group downplan odc-ci | grep -aP '^#token\x1f' | cut -d$'\x1f' -f2)
           ./bin/omarchy-docker-ctl group down odc-ci 1 "$t"
           [[ -z $(docker ps -a --filter label=com.docker.compose.project=odc-ci -q) ]]
+          [[ -z $(docker network ls --filter label=com.docker.compose.project=odc-ci -q) ]]
           docker compose -p odc-ci -f "$proj/compose.yaml" up -d
 
           # a name compose itself would never produce is refused before compose runs

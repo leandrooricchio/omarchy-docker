@@ -134,7 +134,7 @@ An open project adds a row of its own:
 | **✎ Edit** | open the compose files compose recorded for the project — the `com.docker.compose.project.config_files` label, base file and overlays together — in Omarchy's editor (`omarchy-launch-editor`; `xdg-open` opens the base file alone) |
 | **📁 Folder** | open the folder of the base compose file in Files (Nautilus, else `xdg-open`) — the project's folder on this machine, opened as you |
 | **Update** | for the services that are running: pull new images and recreate those whose image or definition changed — `docker compose pull` then `up -d --no-build --no-deps`, both limited to those services — with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus the `--env-file`s it was brought up with. A service you stopped stays stopped and one never brought up is not created. The confirmation lists the services, the folder, and every file compose will read: the compose files, the env files (the folder's own `.env` included, which compose reads from there as it always does), each service's `env_file`, and the files of its secrets and configs. Only what you confirmed runs: if a path, a file, the running services, or anything compose resolves from them changed after you confirmed, Update refuses and asks again. Nothing is built: a service whose image has to be built from source is left to your own `docker compose up --build`. |
-| **Down** | `docker compose -p <project> down`, behind a confirmation that names every container it removes: those and the project's networks go, volumes and images stay — never `-v`. If a container joined or left the project after you confirmed, it refuses and asks again. |
+| **Down** | What `docker compose down` does — stop and remove the project's containers, then remove its networks; volumes and images stay, never `-v` — behind a confirmation that names every container and network it removes, and on exactly those, by id: `docker stop` and `docker rm` of the containers, `docker network rm` of the networks. Compose's own `down` would look the project up again and take a container started after you confirmed. If a container or network joined or left the project since, it refuses and asks again; nothing is forced, so a network a container from outside the project has joined since is refused by docker and stays. |
 
 Update runs with the panel's environment, not the shell you ran `up` from:
 variables you exported by hand, or `--profile` flags, aren't there, so a
@@ -188,7 +188,7 @@ refused by docker and stays. Each kind is the safe half of its prune:
 
 | Kind | Command |
 |---|---|
-| Images | `docker rmi` of exactly the dangling images counted, by id — untagged images no container uses, what `docker image prune` would pick; an image you pulled or built stays even if no container uses it |
+| Images | `docker rmi --no-prune` of exactly the dangling images counted, by id (`--no-prune`, so an untagged parent that was not counted stays) — untagged images no container uses, what `docker image prune` would pick; an image you pulled or built stays even if no container uses it |
 | Containers | `docker rm` of exactly the stopped containers counted, by id — never one that stopped afterwards; images and volumes are kept |
 | Build cache | `docker builder prune -f --filter id=…`, once for each record counted — the records a plain `docker builder prune` would pick: not in use, not shared with an image, not BuildKit's own |
 | Volumes | nothing: volumes hold data nothing can bring back, so they are shown and never pruned here |
@@ -359,7 +359,8 @@ Set these on the widget's entry in `~/.config/omarchy/shell.json`.
 - **Destructive actions are narrow, confirmed, and bound to what the
   confirmation showed.** Remove is a plain `docker rm` for `created`,
   `exited` or `dead` containers only, by the id of the container named;
-  Down never removes volumes, and names every container it removes;
+  Down never removes volumes, and names every container and network it
+  removes, removing exactly those by id;
   clean-up removes only dangling images and cache and stopped containers,
   never volumes, and only the items it counted. Each asks first in the
   panel, in a dialog that starts on Cancel, and `remove`, `downGroup` and

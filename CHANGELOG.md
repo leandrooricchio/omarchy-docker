@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.2 - 2026-12-08
+
+- Image clean-up passes `--no-prune` to `docker rmi`: on the classic image
+  store, removing a counted image also removed its untagged parents, which
+  were never counted.
+- Down removes exactly what its confirmation named, by id: it stops and
+  removes the listed containers and removes the listed networks itself,
+  instead of `docker compose down`, which looked the project up again by
+  label. The confirmation now names the networks too, and the token covers
+  them. A network that a container from outside the project joined since is
+  refused by docker and stays.
+- A failed command no longer reports docker's trailing "exit status 1" in
+  place of the error before it.
+
 ## 2.2.1 - 2026-12-08
 
 - Clean-up of images and build cache removes exactly the items it counted,

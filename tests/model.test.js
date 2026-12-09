@@ -366,7 +366,7 @@ assert.deepStrictEqual(Model.parsePlan(planText, "app", "update"), {
   kind: "update", target: "app", project: "app", dir: "/home/u/app",
   files: ["/home/u/app/compose.yaml", "/home/u/app/compose.dev.yaml"],
   envs: ["/home/u/app/.env.local"], also: ["/home/u/app/db.env"], services: ["db", "web"],
-  containers: [], count: -1, token: tok
+  containers: [], networks: [], count: -1, token: tok
 })
 // update is the default kind
 assert.strictEqual(Model.parsePlan(planText, "app").kind, "update")
@@ -395,6 +395,12 @@ assert.strictEqual(Model.parsePlan("#token\x1f" + tok, "app", "down"), null)
 const many = Array.from({ length: 15 }, (_, i) => "container\x1fc" + i).concat("#token\x1f" + tok).join("\n")
 const manyMsg = Model.downMessage(Model.parsePlan(many, "app", "down"))
 assert.ok(manyMsg.includes("c11") && !manyMsg.includes("c12") && manyMsg.endsWith("…and 3 more"))
+// ...and the networks it removes with them.
+const downNet = Model.parsePlan(downText + "\nnetwork\x1fapp_default\nnetwork\x1fapp_back", "app", "down")
+assert.deepStrictEqual(downNet.networks, ["app_default", "app_back"])
+assert.ok(Model.downMessage(downNet).endsWith("app-web-1\nNetworks: app_default, app_back"))
+assert.ok(!Model.downMessage(down).includes("Networks"))
+assert.ok(Model.downMessage(down).startsWith("Take app down? These containers and networks are removed"))
 
 // Clean up: a count, which the message states.
 const prune = Model.parsePlan("count\x1f3\n#token\x1f" + tok, "images", "prune")

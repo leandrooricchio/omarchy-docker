@@ -119,7 +119,8 @@ docker_do() {
   err=$("$@" 2>&1 >/dev/null | tail -c 4096; exit "${PIPESTATUS[0]}")
   status=$?
   (( status == 0 )) && return 0
-  err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
+  # (some docker commands end with a bare "exit status N" after the error)
+  err=$(printf '%s\n' "$err" | grep -v -e '^[[:space:]]*$' -e '^exit status [0-9]*$' | tail -n 1)
   die "${err:-$fallback}"
 }
 
@@ -350,17 +351,25 @@ cmd_group() {
       [[ $timeout =~ ^[0-9]+$ ]] || timeout=$DEFAULT_STOP_TIMEOUT
       docker_do "group-${action}-failed" "${compose[@]}" "$action" -t "$timeout"
       ;;
-    # Containers and networks go; volumes never do (no -v), and neither do
-    # images. Labels alone find everything, like stop — so it runs only
-    # with the token of the container list the confirmation showed
-    # (`group downplan`), and refuses if a container joined or left since.
+    # What `compose down` does — stop and remove the containers, then
+    # remove the networks; volumes never go (no -v), and neither do images —
+    # but on exactly the ids the confirmation showed (`group downplan`),
+    # refusing if any joined or left since. Compose itself would look the
+    # project up again by label and take a container started meanwhile.
+    # Nothing is forced: a network something else joined since stays.
     down)
       [[ $timeout =~ ^[0-9]+$ ]] || timeout=$DEFAULT_STOP_TIMEOUT
       [[ $approved =~ ^[0-9a-f]{64}$ ]] || die "plan-unapproved"
-      local current
+      local current kind cids=() nids=() id
       current=$(down_plan "$project") || exit 1
       [[ $(digest <<<"$current") == "$approved" ]] || die "plan-changed"
-      docker_do "group-down-failed" "${compose[@]}" down -t "$timeout"
+      while IFS="$FS" read -r kind _ id; do
+        [[ $kind == container ]] && cids+=("$id")
+        [[ $kind == network ]] && nids+=("$id")
+      done <<<"$current"
+      docker_do "group-down-failed" docker stop -t "$timeout" -- "${cids[@]}"
+      docker_do "group-down-failed" docker rm -- "${cids[@]}"
+      (( ${#nids[@]} )) && docker_do "group-down-failed" docker network rm -- "${nids[@]}"
       ;;
     # Builds containers from the compose files, so it needs them — and only
     # the set the person was shown and accepted (`group plan`), passed back
@@ -582,24 +591,35 @@ project_labels() {
 # compose leaves it be).
 # One "container \x1f <name> \x1f <id>" line each, sorted, so the same set
 # always reads the same. More than the row cap is refused, not cut short.
+# Everything Down removes, by id: the project's containers and the networks
+# compose made for it (an external network carries no project label, so it
+# is never one of them).
 down_plan() {
-  local raw
+  local raw nets
   raw=$(exact_read "$MAX_ROWS" docker ps -a --no-trunc \
     --filter "label=com.docker.compose.project=${1}" --filter "label=com.docker.compose.service" \
     --format "{{.Names}}${FS}{{.ID}}") || read_failed $?
   [[ -n $raw ]] || die "no-project"
+  nets=$(exact_read "$MAX_ROWS" docker network ls --no-trunc \
+    --filter "label=com.docker.compose.project=${1}" \
+    --format "{{.Name}}${FS}{{.ID}}") || read_failed $?
   local name id
-  while IFS="$FS" read -r name id; do
-    if [[ -n $id ]]; then printf 'container\x1f%s\x1f%s\n' "$name" "$id"; fi
-  done <<<"$raw" | LC_ALL=C sort
+  {
+    while IFS="$FS" read -r name id; do
+      if [[ $id =~ ^[0-9a-f]{64}$ ]]; then printf 'container\x1f%s\x1f%s\n' "$name" "$id"; fi
+    done <<<"$raw"
+    while IFS="$FS" read -r name id; do
+      if [[ $id =~ ^[0-9a-f]{64}$ ]]; then printf 'network\x1f%s\x1f%s\n' "$name" "$id"; fi
+    done <<<"$nets"
+  } | LC_ALL=C sort
 }
 
-# What Down would remove, for its confirmation: each container's name, and
-# the token `group down` must be handed back.
+# What Down would remove, for its confirmation: each container's and
+# network's name, and the token `group down` must be handed back.
 cmd_group_downplan() {
-  local plan
+  local plan kind name
   plan=$(down_plan "$1") || exit 1
-  while IFS="$FS" read -r _ name _; do printf 'container\x1f%s\n' "$name"; done <<<"$plan"
+  while IFS="$FS" read -r kind name _; do printf '%s\x1f%s\n' "$kind" "$name"; done <<<"$plan"
   printf '#token\x1f%s\n' "$(digest <<<"$plan")"
 }
 
@@ -887,7 +907,9 @@ cmd_prune() {
   [[ -n ${ids[0]:-} ]] || die "nothing-to-prune"
   case "$kind" in
     containers) docker_do "prune-failed" docker rm -- "${ids[@]}" ;;
-    images) docker_do "prune-failed" docker rmi -- "${ids[@]}" ;;
+    # --no-prune: on the classic image store rmi would also delete the
+    # untagged parents of each image, which were never counted
+    images) docker_do "prune-failed" docker rmi --no-prune -- "${ids[@]}" ;;
     # the id filter takes one value per call, and skips a record that is in
     # use or shared by now
     buildcache)
