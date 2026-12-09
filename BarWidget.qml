@@ -7,12 +7,11 @@ import qs.Ui
 import "Model.js" as Model
 
 // Owns every read and write to docker: the container list, the CPU/RAM
-// sample, and every lifecycle action, each through bin/omarchy-docker-ctl.
-// There is nothing here that needs to run or alert while the popup is
-// closed — unlike a health-check plugin, nobody needs telling the moment a
-// container stops — so this plugin has no Service.qml. Panel.qml is a
-// passive mirror, populated by injectPanel() below exactly the way
-// omarchy-keymaps' BarWidget does it.
+// sample, every lifecycle action, and the failure notifications, each
+// through bin/omarchy-docker-ctl. The list keeps polling (slower) while the
+// popup is closed, which is all the notifications need, so this plugin has
+// no Service.qml. Panel.qml is a passive mirror, populated by injectPanel()
+// below the way the built-in clock's BarWidget does it.
 BarWidget {
   id: root
   moduleName: "io.github.leandrooricchio.docker"
@@ -48,9 +47,10 @@ BarWidget {
   property string pendingDown: ""
   // And for `updateGroup`, which also has to show the files it will run.
   property string pendingUpdate: ""
-  // What `group plan` said Update would run with (Model.parsePlan), handed
-  // to the panel to show in its confirmation; null otherwise.
-  property var updatePlan: null
+  // What the helper said a confirmed action (Update, Down, Clean up) will
+  // act on (Model.parsePlan), handed to the panel to show in its
+  // confirmation; null otherwise.
+  property var confirmPlan: null
 
   // Docker's disk use, read only while the panel's Disk section is open.
   property var disk: []
@@ -84,7 +84,7 @@ BarWidget {
   // assumed present.
   readonly property var mirroredProperties: ["bar", "settings", "rows", "stats",
     "statsNproc", "statsMemTotalBytes", "listError", "listTruncatedAt", "actionError",
-    "busyAction", "busyName", "busyGroup", "groupByProject", "pendingRemove", "pendingDown", "pendingUpdate", "updatePlan",
+    "busyAction", "busyName", "busyGroup", "groupByProject", "pendingRemove", "pendingDown", "pendingUpdate", "confirmPlan",
     "disk", "diskLoading", "diskError"]
 
   function injectPanel() {
@@ -182,11 +182,12 @@ BarWidget {
 
   // The same single slot as every other action; the list and the disk
   // figures are read again once it is done.
-  function prune(kind) {
+  // Runs only with the token of the count its confirmation showed.
+  function prune(kind, token) {
     if (root.busyAction !== "") return "busy"
     root.busyAction = "prune"
     root.injectPanel()
-    actionProc.command = [root.ctlPath, "prune", kind]
+    actionProc.command = [root.ctlPath, "prune", kind, token || ""]
     actionProc.running = true
     return "ok"
   }
@@ -228,7 +229,7 @@ BarWidget {
     root.injectPanel()
     var args = [root.ctlPath, "group", action, project]
     if (action === "stop" || action === "restart" || action === "down") args.push(String(root.stopTimeoutSec))
-    else if (extraArg !== undefined) args.push(String(extraArg))
+    if (extraArg !== undefined) args.push(String(extraArg))
     actionProc.command = args
     actionProc.running = true
     return "ok"
@@ -256,26 +257,41 @@ BarWidget {
   // the helper refuses if the files changed since.
   function updateGroup(project, token) { return root.runGroupAction("update", project, token || "") }
 
-  // Step one of Update: ask the helper which folder, compose files and env
-  // files it would use. The panel shows them and asks before step two.
-  function planGroup(project) {
+  // Step one of Update, Down and Clean up: ask the helper what exactly the
+  // action would act on. The panel shows that and asks before step two,
+  // which gets the plan's token and refuses if anything changed.
+  //   update/down: target is a project; prune: target is a disk kind
+  function requestPlan(kind, target) {
     if (planProc.running) return "busy"
-    root.updatePlan = null
-    planProc.project = project
-    planProc.command = [root.ctlPath, "group", "plan", project]
+    var args = kind === "update" ? ["group", "plan", target]
+      : kind === "down" ? ["group", "downplan", target]
+      : kind === "prune" ? ["prune", target, "plan"]
+      : null
+    if (!args) return "unknown"
+    root.confirmPlan = null
+    planProc.kind = kind
+    planProc.target = target
+    planProc.command = [root.ctlPath].concat(args)
     planProc.running = true
     return "ok"
   }
 
-  function applyPlan(text, code, project) {
-    var plan = code === 0 ? Model.parsePlan(text, project) : null
-    root.actionError = plan ? "" : (code === 0 ? "group-plan-failed" : (Model.clean(text) || "group-plan-failed"))
-    root.updatePlan = plan
+  function applyPlan(text, code, kind, target) {
+    var plan = code === 0 ? Model.parsePlan(text, target, kind) : null
+    var failed = kind === "update" ? "group-plan-failed" : (kind === "down" ? "group-down-failed" : "prune-failed")
+    if (plan && kind === "prune" && plan.count === 0) {
+      plan = null
+      failed = "nothing-to-prune"
+      code = 1
+      text = ""
+    }
+    root.actionError = plan ? "" : (code === 0 ? failed : (Model.clean(text) || failed))
+    root.confirmPlan = plan
     root.injectPanel()
   }
 
-  function clearUpdatePlan() {
-    root.updatePlan = null
+  function clearConfirmPlan() {
+    root.confirmPlan = null
     root.injectPanel()
   }
 
@@ -289,7 +305,8 @@ BarWidget {
     root.injectPanel()
     root.open()
   }
-  function downGroup(project) { return root.runGroupAction("down", project) }
+  // Runs only with the token of the container list its confirmation showed.
+  function downGroup(project, token) { return root.runGroupAction("down", project, token || "") }
 
   function clearPendingDown() {
     root.pendingDown = ""
@@ -308,7 +325,8 @@ BarWidget {
   function pauseContainer(name) { return root.runAction("pause", name) }
   function unpauseContainer(name) { return root.runAction("unpause", name) }
   function killContainer(name) { return root.runAction("kill", name) }
-  function removeContainer(name) { return root.runAction("remove", name) }
+  // Bound to the container's full id, the one its confirmation was about.
+  function removeContainer(name, id) { return root.runAction("remove", name, id || "") }
 
   function openLogs(name) { Quickshell.execDetached([root.ctlPath, "logs", name]) }
   function openShell(name) { Quickshell.execDetached([root.ctlPath, "shell", name]) }
@@ -334,6 +352,16 @@ BarWidget {
     if (panelLoader.item) panelLoader.item.open()
     root.refreshList()
     root.refreshStats()
+  }
+
+  // Forwarded so this widget can stand in for the panel as the bar's popout
+  // identity, as the built-in clock does: Bar.requestPopout prefers
+  // closeForPopoutSwitch over close, and KeyboardPanel reads
+  // popoutSwitchClosing back off its owner.
+  readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
+
+  function closeForPopoutSwitch() {
+    if (panelLoader.item) panelLoader.item.closeForPopoutSwitch()
   }
 
   function close() {
@@ -427,13 +455,14 @@ BarWidget {
 
   Process {
     id: planProc
-    property string project: ""
+    property string kind: ""
+    property string target: ""
     property string outText: ""
     property string errText: ""
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: planProc.outText = text }
     stderr: StdioCollector { waitForEnd: true; onStreamFinished: planProc.errText = text }
     onExited: function(code) {
-      root.applyPlan(code === 0 ? planProc.outText : planProc.errText, code, planProc.project)
+      root.applyPlan(code === 0 ? planProc.outText : planProc.errText, code, planProc.kind, planProc.target)
       planProc.outText = ""
       planProc.errText = ""
     }

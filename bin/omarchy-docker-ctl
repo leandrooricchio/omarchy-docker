@@ -8,7 +8,8 @@
 # could contain one, but never a \x1f.
 #
 # `list` — one line per container:
-#   name \x1f image \x1f state \x1f status \x1f project \x1f health \x1f restarts \x1f ports
+#   name \x1f image \x1f state \x1f status \x1f project \x1f health \x1f restarts \x1f ports \x1f id
+# `id` is the full container id: Remove acts on it, not on the name.
 # `ports` is "8080>80/tcp 5432>5432/tcp", read from HostConfig.PortBindings,
 # which (unlike NetworkSettings.Ports) survives a stopped container.
 #
@@ -109,9 +110,16 @@ recently_acted() {
 docker_do() {
   local fallback=$1
   shift
-  local err
-  if err=$("$@" 2>&1 >/dev/null); then return 0; fi
-  err=$(printf '%s' "$err" | head -1)
+  local err status
+  # One line is shown, the last that says anything: compose puts warnings
+  # ("`version` is obsolete") first and the error last. Only the tail of
+  # stderr is kept, so a command that writes megabytes of it cannot grow
+  # this call, and all of it is read, so the command is never cut off
+  # mid-write.
+  err=$("$@" 2>&1 >/dev/null | tail -c 4096; exit "${PIPESTATUS[0]}")
+  status=$?
+  (( status == 0 )) && return 0
+  err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
   die "${err:-$fallback}"
 }
 
@@ -132,6 +140,29 @@ capped_read() {
   "$@" 2>/dev/null | bounded_lines "$max"
   local status=${PIPESTATUS[0]}
   (( status == 0 || status == 141 ))
+}
+
+# The SHA-256 of stdin, as 64 hex digits.
+digest() {
+  sha256sum | cut -c1-64
+}
+
+# Like capped_read, but a read that reaches the cap is refused rather than
+# cut short: a confirmation bound to a list must have seen all of it.
+# Returns 1 when docker failed, 3 when there was more than the cap.
+#   $1 max rows, then the command
+exact_read() {
+  local max=$1 out
+  shift
+  out=$(capped_read $((max + 1)) "$@") || return 1
+  (( $(grep -c '' <<<"$out") <= max )) || return 3
+  printf '%s' "$out"
+}
+
+# For a failed exact_read: says which of its two reasons it was.
+read_failed() {
+  (( $1 == 3 )) && die "too-many"
+  diagnose_unreachable
 }
 
 container_state() {
@@ -179,7 +210,7 @@ cmd_list() {
 
   # One row past the cap, read only to learn that the cap was hit: the panel
   # says so rather than leaving the rest out without a word.
-  raw=$(capped_read $((MAX_ROWS + 1)) docker ps -a --format "$tpl") || {
+  raw=$(capped_read $((MAX_ROWS + 1)) docker ps -a --no-trunc --format "$tpl") || {
     diagnose_unreachable
     return
   }
@@ -225,9 +256,9 @@ cmd_list() {
 
   while IFS="$FS" read -r name image state status project id; do
     [[ -n $name ]] || continue
-    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
       "$name" "$image" "$state" "$status" "$project" \
-      "${health_by[$name]:-}" "${restarts_by[$name]:-0}" "${ports_by[$name]:-}"
+      "${health_by[$name]:-}" "${restarts_by[$name]:-0}" "${ports_by[$name]:-}" "$id"
   done <<<"$raw"
   (( truncated )) && printf '#truncated\x1f%s\n' "$MAX_ROWS"
   return 0
@@ -290,17 +321,18 @@ cmd_lifecycle() {
 # working directory or a stray COMPOSE_FILE in its environment can never be
 # read in as the project's definition.
 cmd_group() {
-  local action=$1 project=$2 timeout=${3:-}
+  local action=$1 project=$2 timeout=${3:-} approved=${4:-}
   require_docker
   # compose's own rule for a project name; anything else never came from it
   [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "no-project"
-  case "$action" in files | plan | edit | folder) ;; *) mark_acted "project:$project" ;; esac
+  case "$action" in files | plan | downplan | edit | folder) ;; *) mark_acted "project:$project" ;; esac
 
   # Reading and opening the compose files, or the folder they are in, needs
   # neither compose nor a working directory.
   case "$action" in
     files) cmd_group_files "$project"; return ;;
     plan) cmd_group_plan "$project"; return ;;
+    downplan) cmd_group_downplan "$project"; return ;;
     edit) cmd_group_edit "$project"; return ;;
     folder) cmd_group_folder "$project"; return ;;
   esac
@@ -308,7 +340,8 @@ cmd_group() {
   docker compose version >/dev/null 2>&1 || die "compose-missing"
   cd / || die "group-${action}-failed"
 
-  local compose=(env -u COMPOSE_FILE docker compose --ansi never --progress quiet -p "$project")
+  local compose=(env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_ENV_FILES -u COMPOSE_PROFILES
+    docker compose --ansi never --progress quiet -p "$project")
   case "$action" in
     start)
       docker_do "group-start-failed" "${compose[@]}" start
@@ -318,9 +351,15 @@ cmd_group() {
       docker_do "group-${action}-failed" "${compose[@]}" "$action" -t "$timeout"
       ;;
     # Containers and networks go; volumes never do (no -v), and neither do
-    # images. Labels alone find everything, like stop.
+    # images. Labels alone find everything, like stop — so it runs only
+    # with the token of the container list the confirmation showed
+    # (`group downplan`), and refuses if a container joined or left since.
     down)
       [[ $timeout =~ ^[0-9]+$ ]] || timeout=$DEFAULT_STOP_TIMEOUT
+      [[ $approved =~ ^[0-9a-f]{64}$ ]] || die "plan-unapproved"
+      local current
+      current=$(down_plan "$project") || exit 1
+      [[ $(digest <<<"$current") == "$approved" ]] || die "plan-changed"
       docker_do "group-down-failed" "${compose[@]}" down -t "$timeout"
       ;;
     # Builds containers from the compose files, so it needs them — and only
@@ -333,12 +372,22 @@ cmd_group() {
       local token=$timeout plan
       [[ $token =~ ^[0-9a-f]{64}$ ]] || die "plan-unapproved"
       plan=$(group_plan "$project") || exit 1
-      [[ $(plan_token "$project" "$plan") == "$token" ]] || die "plan-changed"
-      local defined=()
+      local now
+      now=$(plan_token "$project" "$plan") || exit 1
+      [[ $now == "$token" ]] || die "plan-changed"
+      local defined=() services=() kind path
       compose_from_plan "$project" "$plan" defined
-      docker_do "group-update-failed" "${defined[@]}" pull --quiet
-      [[ $(plan_token "$project" "$plan") == "$token" ]] || die "plan-changed"
-      docker_do "group-update-failed" "${defined[@]}" up -d --no-build
+      while IFS="$FS" read -r kind path; do
+        [[ $kind == service ]] && services+=("$path")
+      done <<<"$plan"
+      (( ${#services[@]} > 0 )) || die "nothing-running"
+      docker_do "group-update-failed" "${defined[@]}" pull --quiet -- "${services[@]}"
+      now=$(plan_token "$project" "$plan") || exit 1
+      [[ $now == "$token" ]] || die "plan-changed"
+      docker_do "group-update-failed" "${defined[@]}" up -d --no-build --no-deps -- "${services[@]}"
+      # Said rather than kept quiet: something changed while `up` ran.
+      now=$(plan_token "$project" "$plan") || exit 1
+      [[ $now == "$token" ]] || die "plan-changed-during"
       ;;
     *)
       die "unknown-action"
@@ -354,32 +403,91 @@ cmd_group() {
 # exists but is not trusted refuses too, rather than being quietly left out.
 group_plan() {
   local project=$1 out
-  out=$(cmd_group_files "$project") || return 1
+  out=$(cmd_group_files "$project" strict) || return 1
 
-  local raw workdir="" envs="" dir
-  raw=$(capped_read 1 docker ps -a --filter "label=com.docker.compose.project=${project}" \
-    --format "{{.Label \"com.docker.compose.project.working_dir\"}}${FS}{{.Label \"com.docker.compose.project.environment_file\"}}")
-  IFS="$FS" read -r workdir envs <<<"$raw"
+  local labels workdir="" cfgs envs="" dir
+  labels=$(project_labels "$project") || return 1
+  IFS="$FS" read -r workdir cfgs envs <<<"$labels"
   [[ $workdir == /* && -d $workdir ]] || die "no-working-dir"
   dir=$(trusted_path "$workdir" d) || die "working-dir-untrusted"
 
-  printf 'dir\x1f%s\n' "$dir"
+  # include and extends pull in files compose never names back, so they
+  # could be neither shown nor checked: such a project is not updated here.
   local file real parts=() has_env=0
-  while IFS= read -r file; do printf 'file\x1f%s\n' "$file"; done <<<"$out"
-  IFS=, read -ra parts <<<"$envs"
-  for file in "${parts[@]}"; do
-    [[ $file == /* && -e $file ]] || continue
-    real=$(trusted_path "$file" f) || die "env-file-untrusted"
-    printf 'env\x1f%s\n' "$real"
-    has_env=1
-  done
-  # Without an --env-file compose reads the project folder's .env on its
-  # own. Named here instead, so it is shown, checked and passed explicitly
-  # rather than picked up unseen.
-  if (( ! has_env )) && [[ -e $dir/.env ]]; then
-    real=$(trusted_path "$dir/.env" f) || die "env-file-untrusted"
-    printf 'env\x1f%s\n' "$real"
-  fi
+  while IFS= read -r file; do
+    grep -qE '^[[:space:]]*(include|extends)[[:space:]]*:' -- "$file" && die "plan-indirect"
+  done <<<"$out"
+
+  local plan
+  plan=$(
+    printf 'dir\x1f%s\n' "$dir"
+    while IFS= read -r file; do printf 'file\x1f%s\n' "$file"; done <<<"$out"
+    IFS=, read -ra parts <<<"$envs"
+    for file in "${parts[@]}"; do
+      [[ -n $file ]] || continue
+      [[ $file == /* && -e $file ]] || die "env-file-missing"
+      real=$(trusted_path "$file" f) || die "env-file-untrusted"
+      printf 'env\x1f%s\n' "$real"
+      has_env=1
+    done
+    # Without an --env-file compose reads the project folder's .env on its
+    # own. Named here so it is shown, checked and part of the token — but
+    # left for compose to read as it always has, not passed as --env-file:
+    # compose records an explicit one on the containers it recreates, and
+    # they would then disagree with the ones it left alone.
+    if (( ! has_env )) && [[ -e $dir/.env ]]; then
+      real=$(trusted_path "$dir/.env" f) || die "env-file-untrusted"
+      [[ $real == "$dir/.env" ]] || die "env-file-untrusted"
+      printf 'dotenv\x1f%s\n' "$real"
+    fi
+  ) || return 1
+  printf '%s\n' "$plan"
+
+  # Every other file compose reads for the project — each service's
+  # env_file, and the files of its secrets and configs — named by compose
+  # itself, shown, and held to the same rule.
+  local listed line path
+  listed=$(
+    compose_from_plan "$project" "$plan" cmd
+    "${cmd[@]}" config --format yaml --no-env-resolution 2>/dev/null | head -c "$MAX_BYTES"
+    exit "${PIPESTATUS[0]}"
+  ) || die "plan-unverifiable"
+  # Read off compose's own YAML: a `path:` item counts under an env_file
+  # key (one indented deeper than it), a `file:` key under secrets/configs.
+  declare -A seen=()
+  local env_indent=-1 indent
+  while IFS= read -r line; do
+    indent=${line%%[! ]*}
+    indent=${#indent}
+    if [[ $line =~ ^[[:space:]]*env_file:[[:space:]]*$ ]]; then env_indent=$indent; continue; fi
+    if (( env_indent >= 0 )) && [[ $line =~ ^[[:space:]]*[a-z_]+: ]] && (( indent <= env_indent )); then env_indent=-1; fi
+    if [[ $line =~ ^[[:space:]]*-[[:space:]]+path:[[:space:]]+(.*)$ ]]; then
+      (( env_indent >= 0 )) || continue
+    elif [[ $line =~ ^[[:space:]]*file:[[:space:]]+(.*)$ ]]; then
+      :
+    else
+      continue
+    fi
+    path=${BASH_REMATCH[1]}
+    [[ $path == /* ]] || die "plan-unverifiable"
+    real=$(trusted_path "$path" f) || die "input-file-untrusted"
+    [[ -n ${seen[$real]+set} ]] && continue
+    seen["$real"]=1
+    printf 'also\x1f%s\n' "$real"
+  done <<<"$listed"
+
+  # The services Update acts on: those running now. A service you stopped
+  # stays stopped, and one never brought up is not created.
+  local services
+  services=$(exact_read "$MAX_ROWS" docker ps --filter "label=com.docker.compose.project=${project}" \
+    --filter "label=com.docker.compose.oneoff=False" \
+    --format '{{.Label "com.docker.compose.service"}}') || read_failed $?
+  services=$(grep -v '^$' <<<"$services" | LC_ALL=C sort -u)
+  [[ -n $services ]] || die "nothing-running"
+  while IFS= read -r line; do
+    [[ $line =~ ^[a-zA-Z0-9._-]+$ ]] || die "plan-unverifiable"
+    printf 'service\x1f%s\n' "$line"
+  done <<<"$services"
 }
 
 # The token `group update` must be handed back: the plan's lines, the
@@ -401,7 +509,7 @@ plan_token() {
   {
     printf '%s\n' "$plan"
     while IFS="$FS" read -r kind path; do
-      [[ $kind == file || $kind == env ]] && sha256sum -- "$path"
+      [[ $kind == file || $kind == env || $kind == dotenv || $kind == also ]] && sha256sum -- "$path"
     done <<<"$plan"
     printf 'config %s\n' "$resolved"
   } | sha256sum | cut -c1-64
@@ -427,38 +535,103 @@ compose_from_plan() {
       dir) dir=$path; into+=(--project-directory "$path") ;;
       file) into+=(-f "$path") ;;
       env) into+=(--env-file "$path") ;;
+      # dotenv, also (files compose finds itself) and service are not flags
     esac
   done <<<"$plan"
   cd "$dir" || die "no-working-dir"
 }
 
+# The folder, compose files and env files a project was brought up with, as
+# compose recorded them on its containers:
+#   working_dir \x1f config_files \x1f environment_file
+# Containers of one project that disagree — two checkouts under the same
+# project name, or a container left from an `up` with other files — mean
+# there is no telling which is the project now, so that is refused rather
+# than one picked or the two merged.
+project_labels() {
+  local raw
+  raw=$(exact_read "$MAX_ROWS" docker ps -a --filter "label=com.docker.compose.project=${1}" \
+    --format "{{.Label \"com.docker.compose.project.working_dir\"}}${FS}{{.Label \"com.docker.compose.project.config_files\"}}${FS}{{.Label \"com.docker.compose.project.environment_file\"}}") || read_failed $?
+  # Compared with every path resolved: the same project brought up once
+  # through a symlinked path and once through the real one is one project.
+  local line workdir cfgs envs out="" part parts=() norm
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    IFS="$FS" read -r workdir cfgs envs <<<"$line"
+    norm=$(realpath -m -- "$workdir" 2>/dev/null || printf '%s' "$workdir")
+    for part in cfgs envs; do
+      local joined=""
+      IFS=, read -ra parts <<<"${!part}"
+      local p
+      for p in "${parts[@]}"; do
+        [[ $p == /* ]] && p=$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")
+        joined+="${joined:+,}$p"
+      done
+      norm+="${FS}${joined}"
+    done
+    out+="$norm"$'\n'
+  done <<<"$raw"
+  out=$(LC_ALL=C sort -u <<<"$out" | grep -v '^$' || true)
+  [[ -n $out ]] || die "compose-file-missing"
+  (( $(grep -c '' <<<"$out") == 1 )) || die "project-ambiguous"
+  printf '%s' "$out"
+}
+
+# Every container `down` will remove, found the way compose finds them: the
+# project label and a service label (one without is not compose's, and
+# compose leaves it be).
+# One "container \x1f <name> \x1f <id>" line each, sorted, so the same set
+# always reads the same. More than the row cap is refused, not cut short.
+down_plan() {
+  local raw
+  raw=$(exact_read "$MAX_ROWS" docker ps -a --no-trunc \
+    --filter "label=com.docker.compose.project=${1}" --filter "label=com.docker.compose.service" \
+    --format "{{.Names}}${FS}{{.ID}}") || read_failed $?
+  [[ -n $raw ]] || die "no-project"
+  local name id
+  while IFS="$FS" read -r name id; do
+    if [[ -n $id ]]; then printf 'container\x1f%s\x1f%s\n' "$name" "$id"; fi
+  done <<<"$raw" | LC_ALL=C sort
+}
+
+# What Down would remove, for its confirmation: each container's name, and
+# the token `group down` must be handed back.
+cmd_group_downplan() {
+  local plan
+  plan=$(down_plan "$1") || exit 1
+  while IFS="$FS" read -r _ name _; do printf 'container\x1f%s\n' "$name"; done <<<"$plan"
+  printf '#token\x1f%s\n' "$(digest <<<"$plan")"
+}
+
 # The compose files a project was brought up with, as compose itself recorded
 # them: the com.docker.compose.project.config_files label, comma separated,
-# absolute. Every container of the project carries it, and a project
-# recreated with a different set of files can carry more than one, so the
-# files are collected across all of them, in first-seen order, once each.
-# One that was deleted since, or a throwaway overlay in /tmp that is gone,
-# is dropped. One that exists but fails trusted_path refuses the whole
-# project: leaving it out would quietly change what the project is.
+# absolute, in the order compose layered them. Every container of the
+# project carries it; containers that disagree are refused (project_labels).
+# One that was deleted since is dropped for Edit and Folder, and refuses
+# Update. One that exists but fails trusted_path refuses the whole project:
+# leaving it out would quietly change what the project is.
 # Paths come out resolved, so what is shown is exactly what is opened or run.
 cmd_group_files() {
-  local project=$1
-  local raw
-  raw=$(capped_read "$MAX_ROWS" docker ps -a --filter "label=com.docker.compose.project=${project}" \
-    --format '{{.Label "com.docker.compose.project.config_files"}}') || diagnose_unreachable
+  local project=$1 strict=${2:-}
+  local labels workdir cfgs envs
+  labels=$(project_labels "$project") || exit 1
+  IFS="$FS" read -r workdir cfgs envs <<<"$labels"
 
-  local line file parts=() files=()
+  local file parts=() files=()
   declare -A seen=()
-  while IFS= read -r line; do
-    IFS=, read -ra parts <<<"$line"
-    for file in "${parts[@]}"; do
-      [[ $file == /* && -e $file ]] || continue
-      file=$(trusted_path "$file" f) || die "compose-file-untrusted"
-      [[ -n ${seen[$file]+set} ]] && continue
-      seen["$file"]=1
-      files+=("$file")
-    done
-  done <<<"$raw"
+  IFS=, read -ra parts <<<"$cfgs"
+  for file in "${parts[@]}"; do
+    if [[ $file != /* || ! -e $file ]]; then
+      # Update needs every file the project was brought up with; leaving one
+      # out would run a different project. Edit and Folder make do.
+      [[ -n $strict ]] && die "compose-file-missing"
+      continue
+    fi
+    file=$(trusted_path "$file" f) || die "compose-file-untrusted"
+    [[ -n ${seen[$file]+set} ]] && continue
+    seen["$file"]=1
+    files+=("$file")
+  done
 
   (( ${#files[@]} > 0 )) || die "compose-file-missing"
   printf '%s\n' "${files[@]}"
@@ -513,19 +686,25 @@ cmd_group_folder() {
 # Never forced: docker's own rule decides what may go, so nothing running,
 # paused, or restarting can be removed regardless of what a stale panel
 # believes. Plain `docker rm` — never -f, never -v — so the image and every
-# volume survive.
+# volume survive. Acts on the container's full id, the one the confirmation
+# was about, and only while it still carries the name that was shown: a
+# container removed and recreated under the same name since is a different
+# container, and is left alone.
 cmd_remove() {
-  local name=$1
+  local name=$1 id=$2
   require_docker
   [[ -n $name ]] || die "no-container"
+  [[ $id =~ ^[0-9a-f]{64}$ ]] || die "plan-unapproved"
 
-  local state
-  state=$(container_state "$name")
-  [[ -n $state ]] || die "no-such-container"
+  local current state
+  current=$(docker inspect --format "{{.Name}}${FS}{{.State.Status}}" -- "$id" 2>/dev/null)
+  [[ -n $current ]] || die "no-such-container"
+  IFS="$FS" read -r current state <<<"$current"
+  [[ ${current#/} == "$name" ]] || die "plan-changed"
   [[ $REMOVABLE_STATES == *" $state "* ]] || die "not-removable:$state"
   mark_acted "$name"
 
-  docker_do "remove-failed" docker rm -- "$name"
+  docker_do "remove-failed" docker rm -- "$id"
 }
 
 # Stays open after the stream ends, rather than flashing shut the instant
@@ -538,9 +717,17 @@ cmd_logs() {
   [[ -n $name ]] || die "no-container"
   command -v omarchy-launch-terminal >/dev/null 2>&1 || die "terminal-missing"
 
+  # A container writes what it likes to its log, escape sequences included
+  # (a terminal title, the clipboard through OSC 52), so control sequences
+  # and control characters are taken out before the terminal sees them.
   omarchy-launch-terminal -- bash -c '
-    docker logs -f --tail 200 -- "$1"
-    status=$?
+    docker logs -f --tail 200 -- "$1" 2>&1 | LC_ALL=C sed -u \
+      -e "s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\\\)//g" \
+      -e "s/\x1b\[[0-9;?]*[ -\/]*[@-~]//g" \
+      -e "s/\x1b[@-_]//g" \
+      -e "s/\xc2[\x80-\x9f]//g" \
+      -e "s/[\x00-\x08\x0b-\x1f\x7f]//g"
+    status=${PIPESTATUS[0]}
     [ "$status" -eq 130 ] && exit 0
     printf "\n\n\xe2\x80\x94 end of logs \xe2\x80\x94 press any key to close \xe2\x80\x94"
     read -r -n1 -s
@@ -630,14 +817,55 @@ cmd_df() {
 # pulled), stopped containers (what the list already offers to remove one
 # by one), and dangling build cache. Volumes are not on the list: they hold
 # data nothing can bring back.
+#
+# The confirmation states how much goes; `prune plan <kind>` gives it the
+# number of items and a token over exactly the items there were, and
+# `prune <kind> <token>` refuses if that set changed since — a container
+# stopped, an image left dangling by a pull, a build after it was counted —
+# so a clean-up never removes more than was put to the person.
+prune_set() {
+  local raw
+  case "$1" in
+    containers)
+      raw=$(exact_read "$MAX_ROWS" docker ps -a --no-trunc --filter status=created \
+        --filter status=exited --filter status=dead --format '{{.ID}}') || read_failed $? ;;
+    images)
+      raw=$(exact_read "$MAX_ROWS" docker images --no-trunc -q --filter dangling=true) || read_failed $? ;;
+    buildcache)
+      raw=$(exact_read "$MAX_ROWS" docker system df -v \
+        --format '{{range .BuildCache}}{{.ID}} {{.InUse}} {{.Shared}} {{.Size}} {{.UsageCount}}{{println}}{{end}}') || read_failed $? ;;
+    *) die "no-prune-kind" ;;
+  esac
+  { grep -v '^$' <<<"$raw" || true; } | LC_ALL=C sort -u
+}
+
 cmd_prune() {
-  local kind=$1
+  local kind=$1 approved=${2:-}
   require_docker
+  case "$kind" in containers | images | buildcache) ;; *) die "no-prune-kind" ;; esac
+
+  if [[ $approved == plan ]]; then
+    local set
+    set=$(prune_set "$kind") || exit 1
+    printf 'count\x1f%s\n' "$(grep -c . <<<"$set")"
+    printf '#token\x1f%s\n' "$(digest <<<"$set")"
+    return 0
+  fi
+
+  [[ $approved =~ ^[0-9a-f]{64}$ ]] || die "plan-unapproved"
+  local current
+  current=$(prune_set "$kind") || exit 1
+  [[ $(digest <<<"$current") == "$approved" ]] || die "plan-changed"
   case "$kind" in
     images) docker_do "prune-failed" docker image prune -f ;;
-    containers) docker_do "prune-failed" docker container prune -f ;;
+    # exactly the containers counted, by id: never one that stopped since
+    containers)
+      local ids=()
+      mapfile -t ids <<<"$current"
+      [[ -n ${ids[0]:-} ]] || die "nothing-to-prune"
+      docker_do "prune-failed" docker rm -- "${ids[@]}"
+      ;;
     buildcache) docker_do "prune-failed" docker builder prune -f ;;
-    *) die "no-prune-kind" ;;
   esac
 }
 
@@ -674,7 +902,36 @@ cmd_notify() {
 
 # ---------------------------------------------------------------------- main
 
+# Every call ends: a stalled registry, a container stuck in `stop`, or a
+# daemon that stopped answering would otherwise hold the panel's one action
+# slot forever. The helper runs itself again under `timeout`, which kills
+# it (and anything it started that is still attached) at the deadline.
+# Update gets long enough for a slow pull; reads get a minute.
+deadline() {
+  [[ -z ${OMARCHY_DOCKER_DEADLINE:-} ]] || return 0
+  command -v timeout >/dev/null 2>&1 || return 0
+  # A stop may take the stop timeout (up to 300s) per container, so those
+  # get room for it.
+  local limit=120
+  case "${1:-}" in
+    list | stats | df | notify) limit=60 ;;
+    stop | restart) limit=600 ;;
+    group)
+      case "${2:-}" in
+        update) limit=1800 ;;
+        stop | restart | down) limit=900 ;;
+      esac
+      ;;
+  esac
+  local status
+  OMARCHY_DOCKER_DEADLINE=$limit timeout -k 10 "$limit" "$0" "$@"
+  status=$?
+  (( status == 124 || status == 137 )) && die "timed-out"
+  exit "$status"
+}
+
 main() {
+  deadline "$@"
   local cmd=${1:-}
   [[ $# -gt 0 ]] && shift
 
@@ -683,11 +940,11 @@ main() {
     stats) cmd_stats ;;
     stop | restart) cmd_lifecycle "$cmd" "${1:-}" "${2:-}" ;;
     start | pause | unpause | kill) cmd_lifecycle "$cmd" "${1:-}" ;;
-    remove) cmd_remove "${1:-}" ;;
-    group) cmd_group "${1:-}" "${2:-}" "${3:-}" ;;
+    remove) cmd_remove "${1:-}" "${2:-}" ;;
+    group) cmd_group "${1:-}" "${2:-}" "${3:-}" "${4:-}" ;;
     df) cmd_df ;;
     notify) cmd_notify "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
-    prune) cmd_prune "${1:-}" ;;
+    prune) cmd_prune "${1:-}" "${2:-}" ;;
     logs) cmd_logs "${1:-}" ;;
     shell) cmd_shell "${1:-}" ;;
     open) cmd_open "${1:-}" "${2:-}" ;;

@@ -10,7 +10,7 @@ var MAX_INPUT = 262144   // characters accepted from one helper run
 var MAX_ROWS = 200       // rows kept
 var MAX_FIELD = 512      // characters kept per field
 
-var FIELDS = 8 // name, image, state, status, project, health, restarts, ports
+var FIELDS = 9 // name, image, state, status, project, health, restarts, ports, id
 
 var GLYPH = {
   docker: "󰡨",
@@ -173,6 +173,8 @@ function parseList(raw) {
       health: clip(f[5]) || healthOf(status),
       restarts: Math.max(0, toInt(f[6], 0)),
       ports: parsePorts(f[7]),
+      // the full id Remove is bound to; empty if it does not look like one
+      id: /^[0-9a-f]{64}$/.test(f[8]) ? f[8] : "",
       running: state === "running",
       active: stateRules(state).active
     })
@@ -599,12 +601,17 @@ function diskLabel(kind, tr) {
 }
 
 // What a prune of each kind removes, said before it happens.
-function pruneMessage(kind, reclaimable, tr) {
+// `count` is how many items the helper counted for the confirmation; the
+// clean-up runs only while there are still exactly those.
+function pruneMessage(kind, reclaimable, tr, count) {
   var free = reclaimable ? " " + fill(T(tr, "prune.frees", "Frees about %1."), reclaimable) : ""
+  var counted = count === undefined ? "" : " " + fill(TN(tr, "prune.count", count,
+    "1 item, as counted just now; if that changes before it runs, it asks again.",
+    "%1 items, as counted just now; if that changes before it runs, it asks again."), num(tr, count))
   switch (kind) {
-    case "images": return T(tr, "prune.images", "Remove dangling images, the untagged layers nothing refers to? Images you pulled or built are kept.")
-    case "containers": return T(tr, "prune.containers", "Remove every stopped container? Their images and volumes are kept.") + free
-    case "buildcache": return T(tr, "prune.buildcache", "Remove dangling build cache? Cache a build can still reuse is kept.")
+    case "images": return T(tr, "prune.images", "Remove dangling images, the untagged layers nothing refers to? Images you pulled or built are kept.") + counted
+    case "containers": return T(tr, "prune.containers", "Remove every stopped container? Their images and volumes are kept.") + free + counted
+    case "buildcache": return T(tr, "prune.buildcache", "Remove dangling build cache? Cache a build can still reuse is kept.") + counted
     default: return ""
   }
 }
@@ -688,6 +695,15 @@ var ERRORS = {
   "env-file-untrusted": "An env file of this project is not yours alone, so Update will not use it",
   "plan-unapproved": "Update runs only after you confirm its files",
   "plan-changed": "The project's files changed since you confirmed; try Update again",
+  "plan-changed-during": "The project's files changed while Update ran; check the project",
+  "too-many": "Too many items to list for a confirmation; use the docker CLI",
+  "nothing-to-prune": "Nothing to clean up right now",
+  "project-ambiguous": "This project's containers were brought up from different folders or files; bring it up again from one",
+  "plan-indirect": "This project uses include or extends, whose files Update cannot show; update it from its folder",
+  "input-file-untrusted": "A file this project reads is not yours alone, so Update will not use it",
+  "env-file-missing": "An env file the project was brought up with no longer exists",
+  "nothing-running": "Nothing in this project is running, so there is nothing to update",
+  "timed-out": "Docker did not answer in time; the action was stopped",
   "plan-unverifiable": "Compose could not resolve the project from these files, so Update will not run",
   "group-plan-failed": "Could not read the project's compose files",
   "no-prune-kind": "Nothing to clean up",
@@ -718,27 +734,54 @@ function errorText(code, tr) {
   return text
 }
 
-// ------------------------------------------------------------- update plan
+// ------------------------------------------------------------------- plans
 
-// `group plan` output: the folder, compose files and env files Update would
-// run with, and the token that binds `group update` to exactly those. Null
-// when anything is missing, so a half-read plan is never offered.
-function parsePlan(text, project) {
+// What the helper says a confirmed action will act on, and the token that
+// binds the action to exactly that: `group plan` (Update: a folder, compose
+// files, env files), `group downplan` (Down: its containers) or `prune
+// <kind> plan` (Clean up: a count). Null when anything is missing, so a
+// half-read plan is never offered.
+function parsePlan(text, target, kind) {
+  kind = kind || "update"
   var lines = String(text === undefined || text === null ? "" : text).slice(0, MAX_INPUT).split("\n")
-  var plan = { project: String(project || ""), dir: "", files: [], envs: [], token: "" }
-  for (var i = 0; i < lines.length && i < MAX_ROWS; i++) {
+  var plan = { kind: kind, target: String(target || ""), project: String(target || ""),
+    dir: "", files: [], envs: [], also: [], services: [], containers: [], count: -1, token: "" }
+  for (var i = 0; i < lines.length && i < MAX_ROWS + 8; i++) {
     var cut = lines[i].indexOf("\x1f")
     if (cut < 0) continue
-    var kind = lines[i].slice(0, cut)
-    var value = clip(lines[i].slice(cut + 1))
-    if (kind === "dir") plan.dir = value
-    else if (kind === "file" && value !== "") plan.files.push(value)
-    else if (kind === "env" && value !== "") plan.envs.push(value)
-    else if (kind === "#token") plan.token = value
+    var key = lines[i].slice(0, cut)
+    var raw = lines[i].slice(cut + 1)
+    // The token binds the whole path; one too long to show in full is not
+    // offered rather than shown cut short.
+    if (raw.length > MAX_FIELD) return null
+    var value = clip(raw)
+    if (key === "dir") plan.dir = value
+    else if (key === "file" && value !== "") plan.files.push(value)
+    else if ((key === "env" || key === "dotenv") && value !== "") plan.envs.push(value)
+    else if (key === "also" && value !== "") plan.also.push(value)
+    else if (key === "service" && value !== "") plan.services.push(value)
+    else if (key === "container" && value !== "") plan.containers.push(value)
+    else if (key === "count" && /^\d+$/.test(value)) plan.count = parseInt(value, 10)
+    else if (key === "#token") plan.token = value
   }
-  if (plan.project === "" || plan.dir.charAt(0) !== "/" || plan.files.length === 0) return null
-  if (!/^[0-9a-f]{64}$/.test(plan.token)) return null
+  if (plan.target === "" || !/^[0-9a-f]{64}$/.test(plan.token)) return null
+  if (kind === "update" && (plan.dir.charAt(0) !== "/" || plan.files.length === 0 || plan.services.length === 0)) return null
+  if (kind === "down" && plan.containers.length === 0) return null
+  if (kind === "prune" && plan.count < 0) return null
   return plan
+}
+
+// The most containers a Down confirmation names one by one.
+var DOWN_LIST_MAX = 12
+
+// The confirmation for Down, naming the containers it removes.
+function downMessage(plan, tr) {
+  var lines = [fill(T(tr, "confirm.down", "Take %1 down? These containers and its networks are removed; volumes and images are kept:"), plan.project), ""]
+  var shown = Math.min(plan.containers.length, DOWN_LIST_MAX)
+  for (var i = 0; i < shown; i++) lines.push(plan.containers[i])
+  if (plan.containers.length > shown)
+    lines.push(fill(T(tr, "confirm.down.more", "…and %1 more"), num(tr, plan.containers.length - shown)))
+  return lines.join("\n")
 }
 
 // A path the dialog may wrap after any slash: it wraps on word boundaries
@@ -747,12 +790,15 @@ function breakablePath(path) {
   return String(path).replace(/\//g, "/\u200b")
 }
 
-// The confirmation for Update, listing every path it will use.
+// The confirmation for Update: the services it acts on and every path it
+// will use.
 function updateMessage(plan, tr) {
-  var lines = [fill(T(tr, "confirm.update", "Update %1? New images are pulled and every container whose image or definition changed is recreated, using exactly these files:"), plan.project), ""]
+  var lines = [fill(T(tr, "confirm.update", "Update %1? Its running services pull new images, and those whose image or definition changed are recreated; stopped services stay stopped. Exactly these are used:"), plan.project), ""]
+  lines.push(fill(T(tr, "confirm.update.services", "Services: %1"), plan.services.join(", ")))
   lines.push(fill(T(tr, "confirm.update.folder", "Folder: %1"), breakablePath(plan.dir)))
   for (var i = 0; i < plan.files.length; i++) lines.push(fill(T(tr, "confirm.update.file", "Compose: %1"), breakablePath(plan.files[i])))
   for (var j = 0; j < plan.envs.length; j++) lines.push(fill(T(tr, "confirm.update.env", "Env: %1"), breakablePath(plan.envs[j])))
+  for (var k = 0; k < plan.also.length; k++) lines.push(fill(T(tr, "confirm.update.also", "Also reads: %1"), breakablePath(plan.also[k])))
   return lines.join("\n")
 }
 
@@ -775,6 +821,7 @@ if (typeof module !== "undefined") {
     groupMenuActions: groupMenuActions,
     parsePlan: parsePlan,
     updateMessage: updateMessage,
+    downMessage: downMessage,
     parseDisk: parseDisk,
     diskLabel: diskLabel,
     pruneMessage: pruneMessage,

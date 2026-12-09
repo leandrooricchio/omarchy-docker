@@ -38,7 +38,9 @@ Panel {
   property string pendingRemove: ""
   property string pendingDown: ""
   property string pendingUpdate: ""
-  property var updatePlan: null
+  property var confirmPlan: null
+  // The disk entry a clean-up was asked for, for its confirmation's wording.
+  property string pruneReclaimable: ""
   property var disk: []
   property bool diskLoading: false
   property string diskError: ""
@@ -89,8 +91,10 @@ Panel {
   // while it is up.
   property string expandedName: ""
   property bool confirmOpened: false
-  // What the dialog is asking about: "remove" (a container), "down" (a
-  // project) or "prune" (a disk kind), and the name it acts on.
+  // What the dialog is asking about: "remove" (a container), "down" or
+  // "update" (a project) or "prune" (a disk kind), the name it acts on, and
+  // the token that binds the action to what the dialog showed (the
+  // container's id for remove, the helper's plan token for the rest).
   property string confirmKind: ""
   property string confirmTarget: ""
   property string confirmToken: ""
@@ -135,29 +139,43 @@ Panel {
   // host to forget it so it cannot re-fire on the next mirror tick.
   onPendingRemoveChanged: {
     if (root.pendingRemove === "") return
+    // its answer is dropped unless the popup is open, so open it first
+    if (!root.opened) root.open()
     root.askRemove(root.pendingRemove)
     if (root.hostWidget) root.hostWidget.clearPendingRemove()
   }
 
   onPendingUpdateChanged: {
     if (root.pendingUpdate === "") return
+    // its answer is dropped unless the popup is open, so open it first
+    if (!root.opened) root.open()
     root.askUpdate(root.pendingUpdate)
     if (root.hostWidget) root.hostWidget.clearPendingUpdate()
   }
 
-  // The helper's answer to askUpdate: the paths go on screen, and the token
-  // that binds the update to them is kept for the Update button alone.
-  onUpdatePlanChanged: {
-    var plan = root.updatePlan
-    if (!plan || !plan.project) return
-    if (root.hostWidget) root.hostWidget.clearUpdatePlan()
-    root.askConfirm("update", plan.project, Model.updateMessage(plan, root.tr),
-      strings.t("confirm.updateButton", "Update"))
+  // The helper's answer to askUpdate, askDown or askPrune: what the action
+  // will act on goes on screen, and the token that binds it to exactly that
+  // is kept for the dialog's own button alone. A plan that arrives after the
+  // panel closed, or while another question is up, is dropped.
+  onConfirmPlanChanged: {
+    var plan = root.confirmPlan
+    if (!plan || !plan.target) return
+    if (root.hostWidget) root.hostWidget.clearConfirmPlan()
+    if (!root.opened || root.confirmOpened) return
+    if (plan.kind === "update")
+      root.askConfirm("update", plan.target, Model.updateMessage(plan, root.tr), strings.t("confirm.updateButton", "Update"))
+    else if (plan.kind === "down")
+      root.askConfirm("down", plan.target, Model.downMessage(plan, root.tr), strings.t("confirm.downButton", "Down"))
+    else if (plan.kind === "prune")
+      root.askConfirm("prune", plan.target, Model.pruneMessage(plan.target, root.pruneReclaimable, root.tr, plan.count), strings.t("confirm.pruneButton", "Clean up"))
+    else return
     root.confirmToken = plan.token
   }
 
   onPendingDownChanged: {
     if (root.pendingDown === "") return
+    // its answer is dropped unless the popup is open, so open it first
+    if (!root.opened) root.open()
     root.askDown(root.pendingDown)
     if (root.hostWidget) root.hostWidget.clearPendingDown()
   }
@@ -175,28 +193,31 @@ Panel {
     confirmDialog.selectedIndex = 0
   }
 
+  // The row's full id goes with the question, so Remove acts on the
+  // container the dialog named and not on whatever holds that name later.
   function askRemove(name) {
+    var row = Model.findRow(root.rows, name)
+    if (!row || row.id === "") return
     root.askConfirm("remove", name,
       Model.fill(strings.t("confirm.remove", "Remove %1? This cannot be undone; its image and volumes are kept."), name),
       strings.t("confirm.removeButton", "Remove"))
+    root.confirmToken = row.id
   }
 
+  // None of these asks on a name alone: the helper first says what exactly
+  // the action would act on, and onConfirmPlanChanged shows that.
   function askDown(project) {
-    root.askConfirm("down", project,
-      Model.fill(strings.t("confirm.down", "Take %1 down? Its containers and networks are removed; volumes and images are kept."), project),
-      strings.t("confirm.downButton", "Down"))
+    if (root.hostWidget) root.hostWidget.requestPlan("down", project)
   }
 
-  // Never asks on the project name alone: the helper first says which
-  // folder and files Update would run with, and onUpdatePlanChanged shows
-  // those.
   function askUpdate(project) {
-    if (root.hostWidget) root.hostWidget.planGroup(project)
+    if (root.hostWidget) root.hostWidget.requestPlan("update", project)
   }
 
   function askPrune(entry) {
-    if (!entry || !entry.prunable) return
-    root.askConfirm("prune", entry.kind, Model.pruneMessage(entry.kind, entry.reclaimable, root.tr), strings.t("confirm.pruneButton", "Clean up"))
+    if (!entry || !entry.prunable || !root.hostWidget) return
+    root.pruneReclaimable = entry.reclaimable || ""
+    root.hostWidget.requestPlan("prune", entry.kind)
   }
 
   function confirmAccepted() {
@@ -205,10 +226,11 @@ Panel {
     var token = root.confirmToken
     root.cancelConfirm()
     if (target === "" || !root.hostWidget) return
-    if (kind === "remove") root.hostWidget.removeContainer(target)
-    else if (kind === "down") root.hostWidget.downGroup(target)
+    if (token === "") return
+    if (kind === "remove") root.hostWidget.removeContainer(target, token)
+    else if (kind === "down") root.hostWidget.downGroup(target, token)
     else if (kind === "update") root.hostWidget.updateGroup(target, token)
-    else if (kind === "prune") root.hostWidget.prune(target)
+    else if (kind === "prune") root.hostWidget.prune(target, token)
   }
 
   function cancelConfirm() {
@@ -547,7 +569,10 @@ Panel {
     owner: root.barIdentity
     bar: root.bar
     open: root.opened
-    focusTarget: keyCatcher
+    // The panel hands focus to this once it is on screen. A confirmation
+    // raised over IPC while the popup was closed is already up by then, so
+    // it must be the one that gets it, not the list's key catcher.
+    focusTarget: root.confirmOpened ? confirmKeys : keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(420))
     contentHeight: panel.fittedContentHeight(contentColumn.implicitHeight, Style.space(680))
 
@@ -555,6 +580,12 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       blocked: root.confirmOpened || root.filtering
+      // A confirmation raised over IPC while the popup was closed can end up
+      // without the keyboard (the panel hands it here when it maps); this
+      // passes keys on to the dialog then, so it still answers to them.
+      Keys.onPressed: function(event) {
+        if (root.confirmOpened && confirmDialog.handleKey(event)) event.accepted = true
+      }
       onMoveRequested: function(dx, dy) { if (dx !== 0) root.moveHorizontal(dx); else root.moveCursor(dy) }
       onActivateRequested: root.activateCursor()
       onDeleteRequested: root.removeSelected()

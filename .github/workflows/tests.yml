@@ -55,13 +55,27 @@ jobs:
           ./bin/omarchy-docker-ctl stop omarchy-docker-ci 5
           docker ps -a --filter name=omarchy-docker-ci --format '{{.Status}}' | grep -qi '^Exited'
 
-          # remove refuses anything docker itself would refuse, and only that
-          if ./bin/omarchy-docker-ctl remove nonexistent-container 2>/dev/null; then
-            echo "expected remove of a nonexistent container to fail" >&2
-            exit 1
-          fi
-          ./bin/omarchy-docker-ctl remove omarchy-docker-ci
+          # remove acts on the full id the list gave, only while that
+          # container still has the name the confirmation showed
+          id=$(grep -aP '^omarchy-docker-ci\x1f' <<<"$list_out" | awk -F$'\x1f' '{print $9}')
+          [[ $id =~ ^[0-9a-f]{64}$ ]]
+          [[ $(./bin/omarchy-docker-ctl remove omarchy-docker-ci 2>&1) == "plan-unapproved" ]]
+          [[ $(./bin/omarchy-docker-ctl remove other-name "$id" 2>&1) == "plan-changed" ]]
+          ./bin/omarchy-docker-ctl remove omarchy-docker-ci "$id"
           docker ps -a --filter name=omarchy-docker-ci --format '{{.Names}}' | grep -q . && exit 1 || true
+          # a container recreated under the same name is a different one
+          docker create --name omarchy-docker-ci alpine:latest true
+          [[ $(./bin/omarchy-docker-ctl remove omarchy-docker-ci "$id" 2>&1) == "no-such-container" ]]
+          docker rm omarchy-docker-ci
+
+          # every call has a deadline: a docker that never answers is stopped
+          hang=$(mktemp -d)
+          printf '#!/bin/sh\nsleep 600\n' > "$hang/docker"
+          chmod +x "$hang/docker"
+          sed 's/list | stats | df | notify) limit=60/list | stats | df | notify) limit=2/' \
+            bin/omarchy-docker-ctl > "$hang/ctl"
+          chmod +x "$hang/ctl"
+          [[ $(PATH="$hang:$PATH" "$hang/ctl" list 2>&1) == "timed-out" ]]
 
       - name: Helper reports disk use and refuses to prune volumes
         run: |
@@ -69,8 +83,25 @@ jobs:
           echo "$df_out"
           grep -qP '^images\x1f\d+\x1f\d+\x1f' <<<"$df_out"
           grep -qP '^volumes\x1f' <<<"$df_out"
-          [[ $(./bin/omarchy-docker-ctl prune volumes 2>&1) == "no-prune-kind" ]]
-          ./bin/omarchy-docker-ctl prune buildcache
+          [[ $(./bin/omarchy-docker-ctl prune volumes plan 2>&1) == "no-prune-kind" ]]
+
+          # clean-up removes exactly what was counted, and refuses if that
+          # changed (this runner is throwaway; nothing here is anyone's)
+          tok() { ./bin/omarchy-docker-ctl prune "$1" plan | grep -aP '^#token\x1f' | cut -d$'\x1f' -f2; }
+          docker create --name odc-stopped-1 alpine:latest true
+          plan=$(./bin/omarchy-docker-ctl prune containers plan)
+          echo "$plan"
+          grep -qP '^count\x1f[1-9]' <<<"$plan"
+          t=$(tok containers)
+          [[ $(./bin/omarchy-docker-ctl prune containers 2>&1) == "plan-unapproved" ]]
+          docker create --name odc-stopped-2 alpine:latest true
+          [[ $(./bin/omarchy-docker-ctl prune containers "$t" 2>&1) == "plan-changed" ]]
+          docker ps -a --filter name=odc-stopped-2 -q | grep -q .
+          t=$(tok containers)
+          ./bin/omarchy-docker-ctl prune containers "$t"
+          [[ -z $(docker ps -a --filter name=odc-stopped -q) ]]
+          ./bin/omarchy-docker-ctl prune buildcache "$(tok buildcache)"
+          ./bin/omarchy-docker-ctl prune images "$(tok images)"
 
       # Project actions find the project by label alone: the compose file
       # lives in a directory the helper never runs from, and a decoy compose
@@ -129,25 +160,51 @@ jobs:
           [[ $(./bin/omarchy-docker-ctl group update odc-ci "$token" 2>&1) == "plan-changed" ]]
 
           # inputs no path in the plan names are bound too: the folder's
-          # implicit .env is shown and passed explicitly, and a change in a
-          # file pulled in by include, or in an interpolated variable,
-          # invalidates the token
+          # implicit .env is shown and passed explicitly, a service's
+          # env_file is listed, and a change in an interpolated variable
+          # invalidates the token; only running services are acted on
           inc=$(mktemp -d)
-          printf 'services:\n  side:\n    image: alpine:latest\n    command: sleep 600\n' > "$inc/inc.yaml"
           printf 'TAG=latest\n' > "$inc/.env"
-          printf 'include:\n  - inc.yaml\nservices:\n  db:\n    image: alpine:${TAG}\n    command: sleep 600\n' > "$inc/compose.yaml"
-          ( cd "$inc" && docker compose -p odc-inc up -d )
+          printf 'A=1\n' > "$inc/db.env"
+          printf 'services:\n  db:\n    image: alpine:${TAG}\n    command: sleep 600\n    env_file: db.env\n  side:\n    image: alpine:latest\n    command: sleep 601\n' > "$inc/compose.yaml"
+          ( cd "$inc" && docker compose -p odc-inc up -d && docker compose -p odc-inc stop side )
           tok() { ./bin/omarchy-docker-ctl group plan odc-inc | grep -aP '^#token\x1f' | cut -d$'\x1f' -f2; }
-          grep -qP "^env\x1f$inc/.env\$" <<<"$(./bin/omarchy-docker-ctl group plan odc-inc)"
-          t=$(tok)
-          sed -i 's/alpine:latest/busybox:latest/' "$inc/inc.yaml"
-          [[ $(./bin/omarchy-docker-ctl group update odc-inc "$t" 2>&1) == "plan-changed" ]]
+          plan=$(./bin/omarchy-docker-ctl group plan odc-inc)
+          echo "$plan"
+          grep -qP "^dotenv\x1f$inc/.env\$" <<<"$plan"
+          grep -qP "^also\x1f$inc/db.env\$" <<<"$plan"
+          [[ $(grep -aP '^service\x1f' <<<"$plan" | cut -d$'\x1f' -f2) == "db" ]]
           t=$(tok)
           printf 'TAG=3.20\n' > "$inc/.env"
           [[ $(./bin/omarchy-docker-ctl group update odc-inc "$t" 2>&1) == "plan-changed" ]]
           t=$(tok)
+          printf 'A=2\n' > "$inc/db.env"
+          [[ $(./bin/omarchy-docker-ctl group update odc-inc "$t" 2>&1) == "plan-changed" ]]
+          t=$(tok)
           ./bin/omarchy-docker-ctl group update odc-inc "$t"
-          printf 'services: [broken\n' > "$inc/inc.yaml"
+          [[ $(docker compose -p odc-inc ps -a --format '{{.Service}}={{.State}}' | sort | tr '\n' ' ') == "db=running side=exited " ]]
+
+          # an env_file someone else can write, include/extends, containers
+          # that disagree, and nothing running are all refused
+          printf 'B=1\n' > /tmp/odc-evil.env
+          sed -i 's#env_file: db.env#env_file: /tmp/odc-evil.env#' "$inc/compose.yaml"
+          [[ $(./bin/omarchy-docker-ctl group plan odc-inc 2>&1) == "input-file-untrusted" ]]
+          sed -i 's#env_file: /tmp/odc-evil.env#env_file: db.env#' "$inc/compose.yaml"
+          cp "$inc/compose.yaml" "$inc/compose.bak"
+          printf 'services: {}\n' > "$inc/inc.yaml"
+          { printf 'include:\n  - inc.yaml\n'; cat "$inc/compose.bak"; } > "$inc/compose.yaml"
+          [[ $(./bin/omarchy-docker-ctl group plan odc-inc 2>&1) == "plan-indirect" ]]
+          cp "$inc/compose.bak" "$inc/compose.yaml"
+          docker create --name odc-inc-old --label com.docker.compose.project=odc-inc \
+            --label com.docker.compose.project.working_dir="$inc" \
+            --label com.docker.compose.project.config_files="$inc/other.yaml" alpine:latest true
+          [[ $(./bin/omarchy-docker-ctl group plan odc-inc 2>&1) == "project-ambiguous" ]]
+          [[ $(./bin/omarchy-docker-ctl group files odc-inc 2>&1) == "project-ambiguous" ]]
+          docker rm odc-inc-old
+          ( cd "$inc" && docker compose -p odc-inc stop )
+          [[ $(./bin/omarchy-docker-ctl group plan odc-inc 2>&1) == "nothing-running" ]]
+          docker start $(docker ps -aq --filter label=com.docker.compose.project=odc-inc)
+          printf 'services: [broken\n' > "$inc/compose.yaml"
           [[ $(./bin/omarchy-docker-ctl group plan odc-inc 2>&1) == "plan-unverifiable" ]]
           docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=odc-inc)
 
@@ -165,8 +222,18 @@ jobs:
           [[ $(./bin/omarchy-docker-ctl group plan odc-wd 2>&1) == "working-dir-untrusted" ]]
           docker rm odc-wd
 
+          # down names what it removes and runs only with that list's token
+          plan=$(./bin/omarchy-docker-ctl group downplan odc-ci)
+          echo "$plan"
+          [[ $(grep -aP '^container\x1f' <<<"$plan" | cut -d$'\x1f' -f2 | tr '\n' ' ') == "odc-ci-db-1 odc-ci-web-1 " ]]
+          t=$(grep -aP '^#token\x1f' <<<"$plan" | cut -d$'\x1f' -f2)
+          [[ $(./bin/omarchy-docker-ctl group down odc-ci 1 2>&1) == "plan-unapproved" ]]
+          docker run -d --name odc-ci-extra --label com.docker.compose.project=odc-ci \
+            --label com.docker.compose.service=extra alpine:latest sleep 600
+          [[ $(./bin/omarchy-docker-ctl group down odc-ci 1 "$t" 2>&1) == "plan-changed" ]]
+          docker rm -f odc-ci-extra
           # down removes the containers and keeps volumes
-          ./bin/omarchy-docker-ctl group down odc-ci 1
+          ./bin/omarchy-docker-ctl group down odc-ci 1 "$t"
           [[ -z $(docker ps -a --filter label=com.docker.compose.project=odc-ci -q) ]]
           docker compose -p odc-ci -f "$proj/compose.yaml" up -d
 

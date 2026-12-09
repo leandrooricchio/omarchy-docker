@@ -32,10 +32,10 @@ assert.deepStrictEqual(Model.stateRules("something-new"), {
 // ------------------------------------------------------------------ parseList
 
 const listRaw = [
-  ["web", "nginx:alpine", "running", "Up 3 minutes", "myapp", "healthy", "0", "8080>80/tcp 8443>443/tcp"].join("\x1f"),
-  ["db", "postgres:18-alpine", "running", "Up 3 minutes (unhealthy)", "myapp", "", "2", ""].join("\x1f"),
-  ["worker", "myapp-worker", "restarting", "Restarting (1) 5 seconds ago", "", "", "7", ""].join("\x1f"),
-  ["old", "alpine:latest", "exited", "Exited (0) 2 hours ago", "", "", "0", ""].join("\x1f"),
+  ["web", "nginx:alpine", "running", "Up 3 minutes", "myapp", "healthy", "0", "8080>80/tcp 8443>443/tcp", ""].join("\x1f"),
+  ["db", "postgres:18-alpine", "running", "Up 3 minutes (unhealthy)", "myapp", "", "2", "", ""].join("\x1f"),
+  ["worker", "myapp-worker", "restarting", "Restarting (1) 5 seconds ago", "", "", "7", "", ""].join("\x1f"),
+  ["old", "alpine:latest", "exited", "Exited (0) 2 hours ago", "", "", "0", "", ""].join("\x1f"),
   // A short row — fewer than FIELDS entries — is a truncated read, dropped.
   ["broken", "image"].join("\x1f"),
   ""
@@ -229,10 +229,10 @@ assert.strictEqual(Model.errorText("group-stop-failed"), "Could not stop the pro
 // --------------------------------------------------------------------- groups
 
 const groupRows = Model.parseList([
-  ["shop-web-1", "nginx", "running", "Up 1 minute", "shop", "", "0", ""],
-  ["standalone", "alpine", "exited", "Exited (0) 1 hour ago", "", "", "0", ""],
-  ["shop-db-1", "mysql", "exited", "Exited (0) 1 hour ago", "shop", "", "0", ""],
-  ["api-app-1", "php", "restarting", "Restarting (1) 2 seconds ago", "api", "", "3", ""]
+  ["shop-web-1", "nginx", "running", "Up 1 minute", "shop", "", "0", "", ""],
+  ["standalone", "alpine", "exited", "Exited (0) 1 hour ago", "", "", "0", "", ""],
+  ["shop-db-1", "mysql", "exited", "Exited (0) 1 hour ago", "shop", "", "0", "", ""],
+  ["api-app-1", "php", "restarting", "Restarting (1) 2 seconds ago", "api", "", "3", "", ""]
 ].map(f => f.join("\x1f")).join("\n"))
 
 const itemLabels = items => items.map(i => i.kind + ":" + (i.kind === "group" ? i.key : i.row.name))
@@ -263,7 +263,7 @@ assert.ok(flatItems.every(i => i.depth === 0 && i.group === ""))
 // A project name is a label anyone can set; one that collides with an
 // Object.prototype key must still group like any other.
 const protoItems = Model.buildItems(Model.parseList(
-  ["odd", "alpine", "exited", "", "__proto__", "", "0", ""].join("\x1f")), true, {})
+  ["odd", "alpine", "exited", "", "__proto__", "", "0", "", ""].join("\x1f")), true, {})
 assert.deepStrictEqual(itemLabels(protoItems), ["group:__proto__"])
 
 assert.deepStrictEqual(Model.buildItems([], true, { gone: true }), [])
@@ -300,7 +300,7 @@ assert.strictEqual(Model.groupStatLine(collapsed[1].rows, {}), "")
 assert.strictEqual(Model.groupStatLine(collapsed[1].rows, undefined), "")
 
 // a list the helper cut short says where it stopped, and the marker is never a row
-const truncatedRaw = "web\x1fnginx\x1frunning\x1fUp 1 hour\x1f\x1f\x1f0\x1f\n#truncated\x1f200\n"
+const truncatedRaw = "web\x1fnginx\x1frunning\x1fUp 1 hour\x1f\x1f\x1f0\x1f\x1f\n#truncated\x1f200\n"
 assert.strictEqual(Model.listTruncatedAt(truncatedRaw), 200)
 assert.strictEqual(Model.parseList(truncatedRaw).length, 1)
 assert.strictEqual(Model.listTruncatedAt("web\x1fnginx\x1frunning\x1fUp\x1f\x1f\x1f0\x1f\n"), 0)
@@ -361,12 +361,15 @@ assert.strictEqual(Model.notificationText({ reason: "exited:1" }), "Exited with 
 
 const tok = "a".repeat(64)
 const planText = ["dir\x1f/home/u/app", "file\x1f/home/u/app/compose.yaml", "file\x1f/home/u/app/compose.dev.yaml",
-  "env\x1f/home/u/app/.env.local", "#token\x1f" + tok, ""].join("\n")
-assert.deepStrictEqual(Model.parsePlan(planText, "app"), {
-  project: "app", dir: "/home/u/app",
+  "env\x1f/home/u/app/.env.local", "also\x1f/home/u/app/db.env", "service\x1fdb", "service\x1fweb", "#token\x1f" + tok, ""].join("\n")
+assert.deepStrictEqual(Model.parsePlan(planText, "app", "update"), {
+  kind: "update", target: "app", project: "app", dir: "/home/u/app",
   files: ["/home/u/app/compose.yaml", "/home/u/app/compose.dev.yaml"],
-  envs: ["/home/u/app/.env.local"], token: tok
+  envs: ["/home/u/app/.env.local"], also: ["/home/u/app/db.env"], services: ["db", "web"],
+  containers: [], count: -1, token: tok
 })
+// update is the default kind
+assert.strictEqual(Model.parsePlan(planText, "app").kind, "update")
 // Anything missing — token, folder, files — and nothing is offered.
 assert.strictEqual(Model.parsePlan(planText.replace(tok, "short"), "app"), null)
 assert.strictEqual(Model.parsePlan("dir\x1f/x\n#token\x1f" + tok, "app"), null)
@@ -375,9 +378,37 @@ assert.strictEqual(Model.parsePlan(planText, ""), null)
 assert.strictEqual(Model.parsePlan(undefined, "app"), null)
 // The confirmation names every path it will use.
 const msg = Model.updateMessage(Model.parsePlan(planText, "app")).replace(/\u200b/g, "")
-for (const p of ["/home/u/app", "/home/u/app/compose.yaml", "/home/u/app/compose.dev.yaml", "/home/u/app/.env.local"])
+for (const p of ["/home/u/app", "/home/u/app/compose.yaml", "/home/u/app/compose.dev.yaml", "/home/u/app/.env.local", "/home/u/app/db.env", "Services: db, web"])
   assert.ok(msg.includes(p), "update message shows " + p)
+// No running service, nothing to update: not offered.
+assert.strictEqual(Model.parsePlan(planText.replace(/service\x1f\w+\n/g, ""), "app"), null)
+// A path too long to show in full is not offered cut short.
+assert.strictEqual(Model.parsePlan(planText.replace("/home/u/app/db.env", "/" + "x".repeat(Model.MAX_FIELD + 1)), "app"), null)
 assert.ok(msg.startsWith("Update app?"))
+
+// Down: the containers it removes, all named up to a cap.
+const downText = ["container\x1fapp-db-1", "container\x1fapp-web-1", "#token\x1f" + tok].join("\n")
+const down = Model.parsePlan(downText, "app", "down")
+assert.deepStrictEqual(down.containers, ["app-db-1", "app-web-1"])
+assert.ok(Model.downMessage(down).includes("app-db-1\napp-web-1"))
+assert.strictEqual(Model.parsePlan("#token\x1f" + tok, "app", "down"), null)
+const many = Array.from({ length: 15 }, (_, i) => "container\x1fc" + i).concat("#token\x1f" + tok).join("\n")
+const manyMsg = Model.downMessage(Model.parsePlan(many, "app", "down"))
+assert.ok(manyMsg.includes("c11") && !manyMsg.includes("c12") && manyMsg.endsWith("…and 3 more"))
+
+// Clean up: a count, which the message states.
+const prune = Model.parsePlan("count\x1f3\n#token\x1f" + tok, "images", "prune")
+assert.strictEqual(prune.count, 3)
+assert.ok(Model.pruneMessage("images", "", null, 3).includes("3 items, as counted just now"))
+assert.ok(Model.pruneMessage("images", "", null, 1).includes("1 item, as counted just now"))
+assert.strictEqual(Model.pruneMessage("images", "", null).indexOf("counted"), -1)
+assert.strictEqual(Model.parsePlan("#token\x1f" + tok, "images", "prune"), null)
+
+// The list carries each container's full id for Remove; anything else is
+// not taken for one.
+const idRow = Model.parseList(["x", "alpine", "exited", "", "", "", "0", "", "b".repeat(64)].join("\x1f"))[0]
+assert.strictEqual(idRow.id, "b".repeat(64))
+assert.strictEqual(Model.parseList(["x", "alpine", "exited", "", "", "", "0", "", "--force"].join("\x1f"))[0].id, "")
 
 // carries every key the code asks for
 const fs = require("fs")

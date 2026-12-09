@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.2.0 - 2026-12-08
+
+Every confirmed action now acts on exactly what its confirmation showed.
+
+- Remove acts on the container's full id (the list now carries it), and
+  only while it still has the name the dialog showed: a container replaced
+  under the same name is left alone.
+- Down names every container it removes; `group down` takes the token of
+  that list (`group downplan`) and refuses if a container joined or left.
+- Clean-up counts what would go and says how many (`prune <kind> plan`);
+  `prune <kind> <token>` refuses if that set changed. Stopped containers
+  are removed by id, exactly those counted, instead of `container prune`.
+- Update acts on the running services only (`pull` and `up -d --no-build
+  --no-deps` limited to them): a stopped service stays stopped. The
+  confirmation lists the services and also every `env_file` and secret or
+  config file compose reads, each held to the same ownership rule; projects
+  using `include` or `extends` are refused, as are projects whose
+  containers disagree on folder, files or env files, projects missing a
+  recorded file, and projects with nothing running. The token is checked
+  once more after `up`.
+- Every helper call has a deadline (`timeout`), so a stalled registry or
+  daemon can no longer leave the panel busy.
+- Logs are shown with escape sequences and control characters removed.
+- A failed command reports its last line, where compose puts the error.
+- The widget forwards `popoutSwitchClosing` and `closeForPopoutSwitch()`
+  like the built-in clock, so switching between bar popouts animates
+  correctly.
+- A plan that arrives after the popup closed is dropped; a path too long to
+  show in full is never offered cut short.
+- The project folder's implicit `.env` is still listed, checked and part of
+  the token, but no longer passed as `--env-file`: compose recorded it on
+  the containers it recreated, and the project then looked ambiguous next
+  to the ones it left alone.
+- Confirmations raised over IPC (`remove`, `downGroup`, `updateGroup`) open
+  the popup and answer to the keyboard; before, a `remove` sent while the
+  popup was closed showed a dialog no key reached.
+
 ## 2.1.0 - 2026-12-08
 
 Update no longer trusts paths read from container labels.

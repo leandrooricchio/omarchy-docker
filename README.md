@@ -26,10 +26,11 @@ icon, one popup, the docker commands you'd otherwise be typing by hand.
 - **Live CPU and RAM, always on.** Every active row shows its own usage; the
   panel's top line shows Docker's total normalized against the whole
   machine, so the number means "how much of this machine Docker is using".
-- **Disk use, and a safe way to get some back.** A Disk section shows what
-  images, containers, volumes and build cache take, and removes dangling
-  images, stopped containers and dangling build cache behind a
-  confirmation. Volumes are shown, never pruned.
+- **Disk use, and a careful way to get some back.** A Disk section shows
+  what images, containers, volumes and build cache take, and removes
+  dangling images, stopped containers and dangling build cache behind a
+  confirmation that states how many items go — and only those go. Volumes
+  are shown, never pruned.
 - **Told when something breaks.** A desktop notification when a container
   turns unhealthy, dies, starts a restart loop, or exits with an error code
   — even while the popup is closed, never for something you just stopped.
@@ -132,19 +133,31 @@ An open project adds a row of its own:
 |---|---|
 | **✎ Edit** | open the compose files compose recorded for the project — the `com.docker.compose.project.config_files` label, base file and overlays together — in Omarchy's editor (`omarchy-launch-editor`; `xdg-open` opens the base file alone) |
 | **📁 Folder** | open the folder of the base compose file in Files (Nautilus, else `xdg-open`) — the project's folder on this machine, opened as you |
-| **Update** | pull new images and recreate what changed: `docker compose pull` then `up -d`, with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus any `--env-file` it was brought up with that still exists. The confirmation lists that folder and every compose and env file first — including the folder's own `.env`, which is passed explicitly rather than picked up unseen — and only what you confirmed runs: if a path, a file, or anything compose resolves from them changed after you confirmed, Update refuses and asks again. Nothing is built (`up --no-build`): a service whose image has to be built from source is left to your own `docker compose up --build`. |
-| **Down** | `docker compose -p <project> down`, behind a confirmation: containers and networks go, volumes and images stay — never `-v` |
+| **Update** | for the services that are running: pull new images and recreate those whose image or definition changed — `docker compose pull` then `up -d --no-build --no-deps`, both limited to those services — with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus the `--env-file`s it was brought up with. A service you stopped stays stopped and one never brought up is not created. The confirmation lists the services, the folder, and every file compose will read: the compose files, the env files (the folder's own `.env` included, which compose reads from there as it always does), each service's `env_file`, and the files of its secrets and configs. Only what you confirmed runs: if a path, a file, the running services, or anything compose resolves from them changed after you confirmed, Update refuses and asks again. Nothing is built: a service whose image has to be built from source is left to your own `docker compose up --build`. |
+| **Down** | `docker compose -p <project> down`, behind a confirmation that names every container it removes: those and the project's networks go, volumes and images stay — never `-v`. If a container joined or left the project after you confirmed, it refuses and asks again. |
 
 Update runs with the panel's environment, not the shell you ran `up` from:
 variables you exported by hand, or `--profile` flags, aren't there, so a
 project that depends on them is better updated from its own terminal.
 
-Edit, Folder and Update only use absolute paths to files that still exist
-and are plainly yours: the file, the folder it is in, and the project
-folder must be owned by you or root and writable by nobody else (group
-write only for your own primary group). A project whose recorded files
-fail that, such as an overlay in `/tmp`, is refused rather than run with
-some of its files left out.
+Edit, Folder and Update only use absolute paths to files that are plainly
+yours: the file, the folder it is in, and the project folder must be owned
+by you or root and writable by nobody else (group write only for your own
+primary group). That holds for every file Update reads, not only the
+compose files. A project that fails it, such as one with an overlay or an
+`env_file` in `/tmp`, is refused rather than run with the file left out.
+Update also refuses:
+
+- a project whose containers disagree on the folder, compose files or env
+  files they were brought up with (two checkouts under the same project
+  name, or a leftover container from an `up` with other files) — there is
+  no telling which is the project now; Edit and Folder refuse it too;
+- a project whose compose files use `include` or `extends`, since compose
+  never names the files those pull in, so they could be neither shown nor
+  checked — update it from its folder with `docker compose`;
+- a project with a recorded compose or env file that no longer exists;
+- a project with nothing running.
+
 A project brought up by something other than `docker compose` (the
 Supabase CLI, say) records no files, so Update says the compose file is
 missing; Down still works, since it only needs the label.
@@ -164,12 +177,16 @@ Click **Disk** at the bottom of the popup, or press `g`. It runs `docker
 system df` — slow on a big host, so only while the section is open — and
 shows, for images, containers, volumes and build cache, how much they take,
 how many are in use, and how much of it nothing is using right now. The
-clean-up button asks first, then runs only the safe half of each prune:
+clean-up button first counts exactly what would go, says how many items
+that is, and asks; the clean-up then runs only while it is still exactly
+those items — if one was added since (a container stopped, an image left
+dangling by a pull, a build), it refuses and asks again. Each removes only
+the safe half of its prune:
 
 | Kind | Command |
 |---|---|
 | Images | `docker image prune -f` — dangling images only, the untagged layers nothing refers to; an image you pulled or built stays even if no container uses it |
-| Containers | `docker container prune -f` — every stopped container; images and volumes are kept |
+| Containers | `docker rm` of exactly the stopped containers counted, by id — never one that stopped afterwards; images and volumes are kept |
 | Build cache | `docker builder prune -f` — dangling cache only; cache a build can still reuse stays |
 | Volumes | nothing: volumes hold data nothing can bring back, so they are shown and never pruned here |
 
@@ -217,7 +234,9 @@ Only offered where docker itself would allow it — a running, paused, or
 restarting container never shows the button. The confirmation dialog names
 the container, starts on **Cancel**, and runs a plain `docker rm` —
 never `-f`, never `-v` — so the image and every volume survive. Recreating
-the container over the same volume gets it back.
+the container over the same volume gets it back. It acts on the container's
+id, not its name: if the container you were asked about was replaced by
+another under the same name in the meantime, the new one is left alone.
 
 ## Keyboard
 
@@ -320,33 +339,48 @@ Set these on the widget's entry in `~/.config/omarchy/shell.json`.
   reach docker and compose as separate arguments, never through a shell;
   project names must match compose's own naming rule. Every text in the
   popup is plain text, so a container name, label or docker error that
-  looks like HTML is shown as written.
+  looks like HTML is shown as written. Logs open in a terminal with escape
+  sequences and control characters taken out first, so a log line cannot
+  retitle the terminal or write to the clipboard. (Shell is an interactive
+  shell inside the container, and shows what it prints, as any terminal
+  would.)
+- **Every call ends.** Each helper call runs under `timeout`: a minute for
+  reads, two for most actions, longer for stops (up to the stop timeout
+  per container) and half an hour for Update's pull. A stalled registry or
+  an unresponsive daemon is stopped and reported, and never leaves the
+  panel stuck on one action.
 - **Every docker read is bounded while it is read**, so a host with a
   pathological number of containers, or one with a pathological name,
   cannot grow the long-running shell process: each call is capped in bytes
   and rows before it's parsed, in the helper script and again in `Model.js`.
-- **Destructive actions are narrow and confirmed.** Remove is a plain
-  `docker rm` for `created`, `exited` or `dead` containers only; Down never
-  removes volumes; clean-up removes only dangling images and cache and
-  stopped containers, never volumes. Each asks first in the panel, in a
-  dialog that starts on Cancel, and `remove`, `downGroup` and
-  `updateGroup` ask over IPC too.
+- **Destructive actions are narrow, confirmed, and bound to what the
+  confirmation showed.** Remove is a plain `docker rm` for `created`,
+  `exited` or `dead` containers only, by the id of the container named;
+  Down never removes volumes, and names every container it removes;
+  clean-up removes only dangling images and cache and stopped containers,
+  never volumes, and only the items it counted. Each asks first in the
+  panel, in a dialog that starts on Cancel, and `remove`, `downGroup` and
+  `updateGroup` ask over IPC too. Down, Update and clean-up carry a token
+  of exactly what was shown; if that changed by the time they run, they
+  refuse and ask again.
 - **Edit, Folder and Update only use what compose recorded, and only when
   it is yours.** Those labels are free-form text anything that can create a
   container can set, so a readable path proves nothing. Only absolute paths
   to existing files and folders owned by you or root and writable by no one
   else are used — resolved, as arguments, never through a shell.
 - **Update runs only what you approved.** Before it asks, the helper works
-  out the project folder, compose files and env files it would use
-  (`group plan`), and the confirmation shows every one of them, the
-  folder's implicit `.env` included. Accepting hands back a token: a hash
-  of those paths, the files' contents, and the project exactly as compose
-  resolves it from them (`docker compose config`), which covers what no
-  listed path names — files pulled in by `include` or `extends`, each
-  service's `env_file`, and every interpolated variable. The helper
-  computes it again before pulling and again before `up`, and refuses if
-  anything differs, or if compose cannot resolve the project at all.
-  Nothing is built, since a build context is not part of what you saw.
+  out the running services, the project folder, and every file compose
+  will read — compose files, env files (the folder's implicit `.env`
+  included), each service's `env_file`, secrets' and configs' files — and
+  the confirmation shows every one of them (`group plan`). Projects using
+  `include` or `extends` are refused, since compose never names the files
+  those read. Accepting hands back a token: a hash of the services, those
+  paths, the files' contents, and the project exactly as compose resolves
+  it (`docker compose config`, so every interpolated variable counts too).
+  The helper computes it again before pulling, again before `up`, and once
+  more after, and refuses — or, after, says so — if anything differs, or if
+  compose cannot resolve the project at all. Nothing is built, since a
+  build context is not part of what you saw.
 - **Nothing written to disk.** The panel keeps its state in memory. The one
   thing it writes is small marker files under `$XDG_RUNTIME_DIR` (memory,
   owner-only, cleared at logout; never a shared folder like `/tmp`): one per notification sent and one per container or
@@ -380,7 +414,7 @@ something misbehaves — run it directly:
 ```
 
 `list` prints one line per container (name, image, state, status, compose
-project, health, restart count, published ports), ending with a
+project, health, restart count, published ports, full id), ending with a
 `#truncated` line when it stopped at 200; `stats` prints a leading metadata
 line (core count, total system RAM) followed by one line per running
 container; `df` prints one line per kind (total, in use, size,
@@ -388,10 +422,15 @@ reclaimable); `group files` prints the compose files Edit would open, one
 per line.
 
 Every action the panel takes is a subcommand too:
-`start|stop|restart|pause|unpause|kill|remove|logs|shell <name>`,
-`open <name> <port>`,
-`group start|stop|restart|down|up|pull|update|edit|folder|files <project>`,
-`prune images|containers|buildcache`, and `notify <key> <title> <body>`.
+`start|stop|restart|pause|unpause|kill|logs|shell <name>`,
+`remove <name> <id>`, `open <name> <port>`,
+`group start|stop|restart|edit|folder|files|plan|downplan <project>`,
+`group down <project> <timeout> <token>`, `group update <project> <token>`,
+`prune images|containers|buildcache plan`, then
+`prune images|containers|buildcache <token>`, and
+`notify <key> <title> <body> [name] [project]`. The confirmed ones refuse to
+run without the token their `plan` (or, for `remove`, the container's full
+id) gave.
 
 ## Translations
 
