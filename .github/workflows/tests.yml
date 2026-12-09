@@ -100,8 +100,44 @@ jobs:
           t=$(tok containers)
           ./bin/omarchy-docker-ctl prune containers "$t"
           [[ -z $(docker ps -a --filter name=odc-stopped -q) ]]
-          ./bin/omarchy-docker-ctl prune buildcache "$(tok buildcache)"
+
+          # images and build cache go by id too: an untagged build is a
+          # dangling image (and leaves cache); one a container uses is not
+          # counted, and one that appears after the plan is refused
+          ctx=$(mktemp -d)
+          for n in used free; do
+            printf 'FROM alpine:latest\nRUN echo %s > /odc\n' "$n" > "$ctx/Dockerfile"
+            id=$(docker build -q "$ctx")
+            [[ $n == used ]] && docker create --name odc-uses-img "$id" true && used=$id
+            [[ $n == free ]] && free=$id
+          done
+          plan=$(./bin/omarchy-docker-ctl prune images plan)
+          echo "$plan"
+          t=$(tok images)
+          printf 'FROM alpine:latest\nRUN echo late > /odc\n' > "$ctx/Dockerfile"
+          late=$(docker build -q "$ctx")
+          [[ $(./bin/omarchy-docker-ctl prune images "$t" 2>&1) == "plan-changed" ]]
+          docker image inspect "$late" >/dev/null
+          docker rmi "$late"
           ./bin/omarchy-docker-ctl prune images "$(tok images)"
+          ! docker image inspect "$free" >/dev/null 2>&1
+          docker image inspect "$used" >/dev/null
+          docker rm odc-uses-img
+          docker rmi "$used"
+
+          # a build's cache is shared with the image it made, which a prune
+          # keeps, so it is not counted; once that image goes, it would be
+          printf 'FROM alpine:latest\nRUN echo later > /odc\n' > "$ctx/Dockerfile"
+          late=$(docker build -q "$ctx")
+          plan=$(./bin/omarchy-docker-ctl prune buildcache plan)
+          echo "$plan"
+          t=$(tok buildcache)
+          docker rmi "$late"
+          [[ $(./bin/omarchy-docker-ctl prune buildcache "$t" 2>&1) == "plan-changed" ]]
+          plan=$(./bin/omarchy-docker-ctl prune buildcache plan)
+          grep -qP '^count\x1f[1-9]' <<<"$plan"
+          ./bin/omarchy-docker-ctl prune buildcache "$(tok buildcache)"
+          grep -qP '^count\x1f0$' <<<"$(./bin/omarchy-docker-ctl prune buildcache plan)"
 
       # Project actions find the project by label alone: the compose file
       # lives in a directory the helper never runs from, and a decoy compose

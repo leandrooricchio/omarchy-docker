@@ -180,14 +180,17 @@ how many are in use, and how much of it nothing is using right now. The
 clean-up button first counts exactly what would go, says how many items
 that is, and asks; the clean-up then runs only while it is still exactly
 those items — if one was added since (a container stopped, an image left
-dangling by a pull, a build), it refuses and asks again. Each removes only
-the safe half of its prune:
+dangling by a pull, a build), it refuses and asks again. It removes those
+items by id, never by running docker's prune of the whole kind, which
+would pick again and take whatever became eligible after you confirmed.
+Nothing is forced, so an item something started using meanwhile is
+refused by docker and stays. Each kind is the safe half of its prune:
 
 | Kind | Command |
 |---|---|
-| Images | `docker image prune -f` — dangling images only, the untagged layers nothing refers to; an image you pulled or built stays even if no container uses it |
+| Images | `docker rmi` of exactly the dangling images counted, by id — untagged images no container uses, what `docker image prune` would pick; an image you pulled or built stays even if no container uses it |
 | Containers | `docker rm` of exactly the stopped containers counted, by id — never one that stopped afterwards; images and volumes are kept |
-| Build cache | `docker builder prune -f` — dangling cache only; cache a build can still reuse stays |
+| Build cache | `docker builder prune -f --filter id=…`, once for each record counted — the records a plain `docker builder prune` would pick: not in use, not shared with an image, not BuildKit's own |
 | Volumes | nothing: volumes hold data nothing can bring back, so they are shown and never pruned here |
 
 The "not in use" figure is docker's own and counts every unused image; the

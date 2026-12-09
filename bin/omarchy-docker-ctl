@@ -823,17 +823,39 @@ cmd_df() {
 # `prune <kind> <token>` refuses if that set changed since — a container
 # stopped, an image left dangling by a pull, a build after it was counted —
 # so a clean-up never removes more than was put to the person.
+# What a clean-up of one kind removes, one id per line: the same things
+# docker's own prune would pick, worked out here so the confirmation can
+# count them and the clean-up can remove exactly those, by id.
 prune_set() {
   local raw
   case "$1" in
     containers)
       raw=$(exact_read "$MAX_ROWS" docker ps -a --no-trunc --filter status=created \
-        --filter status=exited --filter status=dead --format '{{.ID}}') || read_failed $? ;;
+        --filter status=exited --filter status=dead --format '{{.ID}}') || read_failed $?
+      ;;
     images)
-      raw=$(exact_read "$MAX_ROWS" docker images --no-trunc -q --filter dangling=true) || read_failed $? ;;
+      # dangling images no container uses, as `docker image prune` picks
+      raw=$(exact_read "$MAX_ROWS" docker images --no-trunc -q --filter dangling=true) || read_failed $?
+      raw=$({ grep -E '^sha256:[0-9a-f]{64}$' <<<"$raw" || true; } | LC_ALL=C sort -u)
+      if [[ -n $raw ]]; then
+        local ids=() used
+        used=$(exact_read "$MAX_ROWS" docker ps -a --no-trunc -q) || read_failed $?
+        mapfile -t ids < <(grep -E '^[0-9a-f]{64}$' <<<"$used" || true)
+        if [[ -n ${ids[0]:-} ]]; then
+          # a container removed meanwhile just isn't listed; its image then
+          # stays counted and `rmi` decides, which never forces
+          used=$(docker inspect -f '{{.Image}}' -- "${ids[@]}" 2>/dev/null | LC_ALL=C sort -u || true)
+          raw=$(LC_ALL=C comm -23 <(printf '%s\n' "$raw") <(printf '%s\n' "$used"))
+        fi
+      fi
+      ;;
     buildcache)
+      # what a plain `docker builder prune` removes: records not in use,
+      # not shared with an image, and not buildkit's own
       raw=$(exact_read "$MAX_ROWS" docker system df -v \
-        --format '{{range .BuildCache}}{{.ID}} {{.InUse}} {{.Shared}} {{.Size}} {{.UsageCount}}{{println}}{{end}}') || read_failed $? ;;
+        --format '{{range .BuildCache}}{{.ID}} {{.InUse}} {{.Shared}} {{.CacheType}}{{println}}{{end}}') || read_failed $?
+      raw=$(awk '$2 == "false" && $3 == "false" && $4 != "internal" && $4 != "frontend" && $1 ~ /^[a-z0-9]+$/ { print $1 }' <<<"$raw")
+      ;;
     *) die "no-prune-kind" ;;
   esac
   { grep -v '^$' <<<"$raw" || true; } | LC_ALL=C sort -u
@@ -856,16 +878,23 @@ cmd_prune() {
   local current
   current=$(prune_set "$kind") || exit 1
   [[ $(digest <<<"$current") == "$approved" ]] || die "plan-changed"
+  # Exactly what was counted, by id, never docker's own prune of the whole
+  # kind: that picks again, and would take whatever became eligible after
+  # the confirmation. None of these force, so one that something started
+  # using since is refused by docker rather than removed.
+  local ids=() id
+  mapfile -t ids <<<"$current"
+  [[ -n ${ids[0]:-} ]] || die "nothing-to-prune"
   case "$kind" in
-    images) docker_do "prune-failed" docker image prune -f ;;
-    # exactly the containers counted, by id: never one that stopped since
-    containers)
-      local ids=()
-      mapfile -t ids <<<"$current"
-      [[ -n ${ids[0]:-} ]] || die "nothing-to-prune"
-      docker_do "prune-failed" docker rm -- "${ids[@]}"
+    containers) docker_do "prune-failed" docker rm -- "${ids[@]}" ;;
+    images) docker_do "prune-failed" docker rmi -- "${ids[@]}" ;;
+    # the id filter takes one value per call, and skips a record that is in
+    # use or shared by now
+    buildcache)
+      for id in "${ids[@]}"; do
+        docker_do "prune-failed" docker builder prune -f --filter "id=$id"
+      done
       ;;
-    buildcache) docker_do "prune-failed" docker builder prune -f ;;
   esac
 }
 

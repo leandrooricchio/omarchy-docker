@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.1 - 2026-12-08
+
+- Clean-up of images and build cache removes exactly the items it counted,
+  by id (`docker rmi`, and `docker builder prune --filter id=` once per
+  record), instead of docker's prune of the whole kind, which picked again
+  and could take an item that became eligible after the confirmation.
+  Nothing is forced, so an item put to use meanwhile stays.
+- The count is what a plain prune would pick: dangling images no container
+  uses, and build-cache records that are not in use, not shared and not
+  BuildKit's own. Before, the build-cache count included records a prune
+  never removes.
+
 ## 2.2.0 - 2026-12-08
 
 Every confirmed action now acts on exactly what its confirmation showed.
