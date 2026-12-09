@@ -688,6 +688,7 @@ var ERRORS = {
   "env-file-untrusted": "An env file of this project is not yours alone, so Update will not use it",
   "plan-unapproved": "Update runs only after you confirm its files",
   "plan-changed": "The project's files changed since you confirmed; try Update again",
+  "plan-unverifiable": "Compose could not resolve the project from these files, so Update will not run",
   "group-plan-failed": "Could not read the project's compose files",
   "no-prune-kind": "Nothing to clean up",
   "prune-failed": "Could not clean up",

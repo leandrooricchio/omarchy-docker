@@ -7,8 +7,16 @@ Update no longer trusts paths read from container labels.
 - The Update confirmation lists the project folder and every compose and
   env file it will run with, read first by the new helper call `group
   plan`. Accepting runs exactly that set: `group update` takes the plan's
-  token (a hash of the paths and the files' contents) and refuses with
-  "files changed" if anything differs.
+  token and refuses with "files changed" if anything differs. The token
+  hashes the paths, the files' contents and the project as `docker compose
+  config` resolves it, so files pulled in by `include` or `extends`,
+  services' `env_file`s and interpolated variables are bound too; it is
+  checked before the pull and again before `up`. A project compose cannot
+  resolve is refused.
+- The project folder's implicit `.env` is listed in the confirmation,
+  checked like any other file, and passed as `--env-file`.
+- Update no longer builds: `up -d --no-build`, since a build context is not
+  part of what was confirmed.
 - Compose files, env files and the project folder from labels are used only
   when they, and the folder holding each file, are owned by you or root and
   writable by no one else. Anything else (a file in `/tmp`, say) is refused,

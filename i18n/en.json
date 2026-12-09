@@ -70,6 +70,7 @@
   "error.pause-failed": "Could not pause the container",
   "error.plan-changed": "The project's files changed since you confirmed; try Update again",
   "error.plan-unapproved": "Update runs only after you confirm its files",
+  "error.plan-unverifiable": "Compose could not resolve the project from these files, so Update will not run",
   "error.prune-failed": "Could not clean up",
   "error.remove-failed": "Could not remove the container",
   "error.restart-failed": "Could not restart the container",

@@ -325,16 +325,20 @@ cmd_group() {
       ;;
     # Builds containers from the compose files, so it needs them — and only
     # the set the person was shown and accepted (`group plan`), passed back
-    # as its token. Anything that changed since, a path or a byte, refuses.
+    # as its token. The token covers every input compose resolves, so
+    # anything that changed since refuses: checked before the pull and
+    # again before `up`, since a pull can take minutes. `--no-build`: a
+    # build context is not part of the plan, so nothing is built from one.
     update)
       local token=$timeout plan
       [[ $token =~ ^[0-9a-f]{64}$ ]] || die "plan-unapproved"
       plan=$(group_plan "$project") || exit 1
-      [[ $(plan_token "$plan") == "$token" ]] || die "plan-changed"
+      [[ $(plan_token "$project" "$plan") == "$token" ]] || die "plan-changed"
       local defined=()
       compose_from_plan "$project" "$plan" defined
       docker_do "group-update-failed" "${defined[@]}" pull --quiet
-      docker_do "group-update-failed" "${defined[@]}" up -d
+      [[ $(plan_token "$project" "$plan") == "$token" ]] || die "plan-changed"
+      docker_do "group-update-failed" "${defined[@]}" up -d --no-build
       ;;
     *)
       die "unknown-action"
@@ -360,33 +364,55 @@ group_plan() {
   dir=$(trusted_path "$workdir" d) || die "working-dir-untrusted"
 
   printf 'dir\x1f%s\n' "$dir"
-  local file real parts=()
+  local file real parts=() has_env=0
   while IFS= read -r file; do printf 'file\x1f%s\n' "$file"; done <<<"$out"
   IFS=, read -ra parts <<<"$envs"
   for file in "${parts[@]}"; do
     [[ $file == /* && -e $file ]] || continue
     real=$(trusted_path "$file" f) || die "env-file-untrusted"
     printf 'env\x1f%s\n' "$real"
+    has_env=1
   done
+  # Without an --env-file compose reads the project folder's .env on its
+  # own. Named here instead, so it is shown, checked and passed explicitly
+  # rather than picked up unseen.
+  if (( ! has_env )) && [[ -e $dir/.env ]]; then
+    real=$(trusted_path "$dir/.env" f) || die "env-file-untrusted"
+    printf 'env\x1f%s\n' "$real"
+  fi
 }
 
-# The plan's lines plus the contents of every file they name, hashed: the
-# token `group update` must be handed back.
+# The token `group update` must be handed back: the plan's lines, the
+# contents of every file they name, and the project as compose itself
+# resolves it from them (`compose config`), hashed together. That last part
+# is what covers the inputs no path in the plan names: files pulled in by
+# include or extends, every service's env_file, and the variables
+# interpolated into image names and the rest. Change any of them and the
+# token changes. When compose cannot resolve the project there is nothing
+# to verify, so there is no token and Update refuses.
+#   $1 project   $2 plan
 plan_token() {
-  local kind path
+  local project=$1 plan=$2 kind path resolved
+  resolved=$(
+    compose_from_plan "$project" "$plan" cmd
+    "${cmd[@]}" config --format json 2>/dev/null | sha256sum | cut -c1-64
+    exit "${PIPESTATUS[0]}"
+  ) || die "plan-unverifiable"
   {
-    printf '%s\n' "$1"
+    printf '%s\n' "$plan"
     while IFS="$FS" read -r kind path; do
       [[ $kind == file || $kind == env ]] && sha256sum -- "$path"
-    done <<<"$1"
+    done <<<"$plan"
+    printf 'config %s\n' "$resolved"
   } | sha256sum | cut -c1-64
 }
 
 cmd_group_plan() {
-  local plan
+  local plan token
   plan=$(group_plan "$1") || exit 1
+  token=$(plan_token "$1" "$plan") || exit 1
   printf '%s\n' "$plan"
-  printf '#token\x1f%s\n' "$(plan_token "$plan")"
+  printf '#token\x1f%s\n' "$token"
 }
 
 # The compose command for a plan, run from its folder.
@@ -394,7 +420,7 @@ compose_from_plan() {
   local project=$1 plan=$2
   local -n into=$3
   local kind path dir=""
-  into=(env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_ENV_FILES docker compose
+  into=(env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_ENV_FILES -u COMPOSE_PROFILES docker compose
     --ansi never --progress quiet -p "$project")
   while IFS="$FS" read -r kind path; do
     case "$kind" in

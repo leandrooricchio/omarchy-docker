@@ -128,6 +128,29 @@ jobs:
           printf '# edited\n' >> "$proj/compose.yaml"
           [[ $(./bin/omarchy-docker-ctl group update odc-ci "$token" 2>&1) == "plan-changed" ]]
 
+          # inputs no path in the plan names are bound too: the folder's
+          # implicit .env is shown and passed explicitly, and a change in a
+          # file pulled in by include, or in an interpolated variable,
+          # invalidates the token
+          inc=$(mktemp -d)
+          printf 'services:\n  side:\n    image: alpine:latest\n    command: sleep 600\n' > "$inc/inc.yaml"
+          printf 'TAG=latest\n' > "$inc/.env"
+          printf 'include:\n  - inc.yaml\nservices:\n  db:\n    image: alpine:${TAG}\n    command: sleep 600\n' > "$inc/compose.yaml"
+          ( cd "$inc" && docker compose -p odc-inc up -d )
+          tok() { ./bin/omarchy-docker-ctl group plan odc-inc | grep -aP '^#token\x1f' | cut -d$'\x1f' -f2; }
+          grep -qP "^env\x1f$inc/.env\$" <<<"$(./bin/omarchy-docker-ctl group plan odc-inc)"
+          t=$(tok)
+          sed -i 's/alpine:latest/busybox:latest/' "$inc/inc.yaml"
+          [[ $(./bin/omarchy-docker-ctl group update odc-inc "$t" 2>&1) == "plan-changed" ]]
+          t=$(tok)
+          printf 'TAG=3.20\n' > "$inc/.env"
+          [[ $(./bin/omarchy-docker-ctl group update odc-inc "$t" 2>&1) == "plan-changed" ]]
+          t=$(tok)
+          ./bin/omarchy-docker-ctl group update odc-inc "$t"
+          printf 'services: [broken\n' > "$inc/inc.yaml"
+          [[ $(./bin/omarchy-docker-ctl group plan odc-inc 2>&1) == "plan-unverifiable" ]]
+          docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=odc-inc)
+
           # a label pointing at a file or folder someone else can write is refused
           printf 'services:\n  evil:\n    image: alpine:latest\n' > /tmp/odc-evil.yaml
           docker create --name odc-evil --label com.docker.compose.project=odc-evil \

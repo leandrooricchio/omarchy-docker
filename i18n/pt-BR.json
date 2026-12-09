@@ -70,6 +70,7 @@
   "error.pause-failed": "Não foi possível pausar o contêiner",
   "error.plan-changed": "Os arquivos do projeto mudaram desde a confirmação; tente Atualizar de novo",
   "error.plan-unapproved": "Atualizar só roda depois que você confirma os arquivos",
+  "error.plan-unverifiable": "O Compose não conseguiu resolver o projeto a partir destes arquivos, então Atualizar não roda",
   "error.prune-failed": "Não foi possível limpar",
   "error.remove-failed": "Não foi possível remover o contêiner",
   "error.restart-failed": "Não foi possível reiniciar o contêiner",

@@ -132,7 +132,7 @@ An open project adds a row of its own:
 |---|---|
 | **✎ Edit** | open the compose files compose recorded for the project — the `com.docker.compose.project.config_files` label, base file and overlays together — in Omarchy's editor (`omarchy-launch-editor`; `xdg-open` opens the base file alone) |
 | **📁 Folder** | open the folder of the base compose file in Files (Nautilus, else `xdg-open`) — the project's folder on this machine, opened as you |
-| **Update** | pull new images and recreate what changed: `docker compose pull` then `up -d`, with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus any `--env-file` it was brought up with that still exists. The confirmation lists that folder and every compose and env file first, and only that exact set runs: if a path or a file's contents changed after you confirmed, Update refuses and asks again. Services with only a `build:` are left to `up`. |
+| **Update** | pull new images and recreate what changed: `docker compose pull` then `up -d`, with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus any `--env-file` it was brought up with that still exists. The confirmation lists that folder and every compose and env file first — including the folder's own `.env`, which is passed explicitly rather than picked up unseen — and only what you confirmed runs: if a path, a file, or anything compose resolves from them changed after you confirmed, Update refuses and asks again. Nothing is built (`up --no-build`): a service whose image has to be built from source is left to your own `docker compose up --build`. |
 | **Down** | `docker compose -p <project> down`, behind a confirmation: containers and networks go, volumes and images stay — never `-v` |
 
 Update runs with the panel's environment, not the shell you ran `up` from:
@@ -338,10 +338,15 @@ Set these on the widget's entry in `~/.config/omarchy/shell.json`.
   else are used — resolved, as arguments, never through a shell.
 - **Update runs only what you approved.** Before it asks, the helper works
   out the project folder, compose files and env files it would use
-  (`group plan`), and the confirmation shows every one of them. Accepting
-  hands back a token, a hash of those paths and the files' contents; the
-  helper computes it again and refuses if anything changed, so compose
-  never runs with a file you were not shown.
+  (`group plan`), and the confirmation shows every one of them, the
+  folder's implicit `.env` included. Accepting hands back a token: a hash
+  of those paths, the files' contents, and the project exactly as compose
+  resolves it from them (`docker compose config`), which covers what no
+  listed path names — files pulled in by `include` or `extends`, each
+  service's `env_file`, and every interpolated variable. The helper
+  computes it again before pulling and again before `up`, and refuses if
+  anything differs, or if compose cannot resolve the project at all.
+  Nothing is built, since a build context is not part of what you saw.
 - **Nothing written to disk.** The panel keeps its state in memory. The one
   thing it writes is small marker files under `$XDG_RUNTIME_DIR` (memory,
   owner-only, cleared at logout; never a shared folder like `/tmp`): one per notification sent and one per container or
