@@ -37,6 +37,8 @@ Panel {
   property bool groupByProject: true
   property string pendingRemove: ""
   property string pendingDown: ""
+  property string pendingUpdate: ""
+  property var updatePlan: null
   property var disk: []
   property bool diskLoading: false
   property string diskError: ""
@@ -91,6 +93,7 @@ Panel {
   // project) or "prune" (a disk kind), and the name it acts on.
   property string confirmKind: ""
   property string confirmTarget: ""
+  property string confirmToken: ""
   property string confirmMessage: ""
   property string confirmButton: ""
 
@@ -136,6 +139,23 @@ Panel {
     if (root.hostWidget) root.hostWidget.clearPendingRemove()
   }
 
+  onPendingUpdateChanged: {
+    if (root.pendingUpdate === "") return
+    root.askUpdate(root.pendingUpdate)
+    if (root.hostWidget) root.hostWidget.clearPendingUpdate()
+  }
+
+  // The helper's answer to askUpdate: the paths go on screen, and the token
+  // that binds the update to them is kept for the Update button alone.
+  onUpdatePlanChanged: {
+    var plan = root.updatePlan
+    if (!plan || !plan.project) return
+    if (root.hostWidget) root.hostWidget.clearUpdatePlan()
+    root.askConfirm("update", plan.project, Model.updateMessage(plan, root.tr),
+      strings.t("confirm.updateButton", "Update"))
+    root.confirmToken = plan.token
+  }
+
   onPendingDownChanged: {
     if (root.pendingDown === "") return
     root.askDown(root.pendingDown)
@@ -147,6 +167,7 @@ Panel {
     root.confirmTarget = target
     root.confirmMessage = message
     root.confirmButton = button
+    root.confirmToken = ""
     root.confirmOpened = true
     // `selectedIndex: 0` in the dialog's declaration only sets the initial
     // value once; without resetting it here, a later confirm would keep
@@ -166,10 +187,11 @@ Panel {
       strings.t("confirm.downButton", "Down"))
   }
 
+  // Never asks on the project name alone: the helper first says which
+  // folder and files Update would run with, and onUpdatePlanChanged shows
+  // those.
   function askUpdate(project) {
-    root.askConfirm("update", project,
-      Model.fill(strings.t("confirm.update", "Update %1? New images are pulled and every container whose image or definition changed is recreated from the compose files."), project),
-      strings.t("confirm.updateButton", "Update"))
+    if (root.hostWidget) root.hostWidget.planGroup(project)
   }
 
   function askPrune(entry) {
@@ -180,11 +202,12 @@ Panel {
   function confirmAccepted() {
     var kind = root.confirmKind
     var target = root.confirmTarget
+    var token = root.confirmToken
     root.cancelConfirm()
     if (target === "" || !root.hostWidget) return
     if (kind === "remove") root.hostWidget.removeContainer(target)
     else if (kind === "down") root.hostWidget.downGroup(target)
-    else if (kind === "update") root.hostWidget.updateGroup(target)
+    else if (kind === "update") root.hostWidget.updateGroup(target, token)
     else if (kind === "prune") root.hostWidget.prune(target)
   }
 
@@ -192,6 +215,7 @@ Panel {
     root.confirmOpened = false
     root.confirmKind = ""
     root.confirmTarget = ""
+    root.confirmToken = ""
   }
 
   // ------------------------------------------------------------------ search

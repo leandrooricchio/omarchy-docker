@@ -681,10 +681,14 @@ var ERRORS = {
   "group-stop-failed": "Could not stop the project",
   "group-restart-failed": "Could not restart the project",
   "group-update-failed": "Could not update the project",
-  "group-up-failed": "Could not bring the project up",
-  "group-pull-failed": "Could not pull the project's images",
   "group-down-failed": "Could not take the project down",
   "no-working-dir": "The project's folder no longer exists",
+  "working-dir-untrusted": "The project's folder is not yours alone, so Update will not run from it",
+  "compose-file-untrusted": "A compose file of this project is not yours alone, so it is not used",
+  "env-file-untrusted": "An env file of this project is not yours alone, so Update will not use it",
+  "plan-unapproved": "Update runs only after you confirm its files",
+  "plan-changed": "The project's files changed since you confirmed; try Update again",
+  "group-plan-failed": "Could not read the project's compose files",
   "no-prune-kind": "Nothing to clean up",
   "prune-failed": "Could not clean up",
   "df-failed": "Could not read Docker's disk usage",
@@ -713,6 +717,44 @@ function errorText(code, tr) {
   return text
 }
 
+// ------------------------------------------------------------- update plan
+
+// `group plan` output: the folder, compose files and env files Update would
+// run with, and the token that binds `group update` to exactly those. Null
+// when anything is missing, so a half-read plan is never offered.
+function parsePlan(text, project) {
+  var lines = String(text === undefined || text === null ? "" : text).slice(0, MAX_INPUT).split("\n")
+  var plan = { project: String(project || ""), dir: "", files: [], envs: [], token: "" }
+  for (var i = 0; i < lines.length && i < MAX_ROWS; i++) {
+    var cut = lines[i].indexOf("\x1f")
+    if (cut < 0) continue
+    var kind = lines[i].slice(0, cut)
+    var value = clip(lines[i].slice(cut + 1))
+    if (kind === "dir") plan.dir = value
+    else if (kind === "file" && value !== "") plan.files.push(value)
+    else if (kind === "env" && value !== "") plan.envs.push(value)
+    else if (kind === "#token") plan.token = value
+  }
+  if (plan.project === "" || plan.dir.charAt(0) !== "/" || plan.files.length === 0) return null
+  if (!/^[0-9a-f]{64}$/.test(plan.token)) return null
+  return plan
+}
+
+// A path the dialog may wrap after any slash: it wraps on word boundaries
+// only, and a path has none.
+function breakablePath(path) {
+  return String(path).replace(/\//g, "/\u200b")
+}
+
+// The confirmation for Update, listing every path it will use.
+function updateMessage(plan, tr) {
+  var lines = [fill(T(tr, "confirm.update", "Update %1? New images are pulled and every container whose image or definition changed is recreated, using exactly these files:"), plan.project), ""]
+  lines.push(fill(T(tr, "confirm.update.folder", "Folder: %1"), breakablePath(plan.dir)))
+  for (var i = 0; i < plan.files.length; i++) lines.push(fill(T(tr, "confirm.update.file", "Compose: %1"), breakablePath(plan.files[i])))
+  for (var j = 0; j < plan.envs.length; j++) lines.push(fill(T(tr, "confirm.update.env", "Env: %1"), breakablePath(plan.envs[j])))
+  return lines.join("\n")
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_INPUT: MAX_INPUT,
@@ -730,6 +772,8 @@ if (typeof module !== "undefined") {
     parseList: parseList,
     matchesQuery: matchesQuery,
     groupMenuActions: groupMenuActions,
+    parsePlan: parsePlan,
+    updateMessage: updateMessage,
     parseDisk: parseDisk,
     diskLabel: diskLabel,
     pruneMessage: pruneMessage,

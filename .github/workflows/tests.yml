@@ -113,10 +113,36 @@ jobs:
           for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $fake/opened ]] && break; sleep 0.5; done
           [[ $(cat "$fake/opened") == "--new-window"$'\n'"$proj" ]]
 
-          # update pulls and recreates from the recorded files and folder;
-          # down removes the containers and keeps volumes
-          ./bin/omarchy-docker-ctl group update odc-ci
+          # update runs only the plan it was handed back the token of: the
+          # recorded folder and files, and nothing changed since
+          plan=$(./bin/omarchy-docker-ctl group plan odc-ci)
+          echo "$plan"
+          grep -qP "^dir\x1f$proj\$" <<<"$plan"
+          grep -qP "^file\x1f$proj/compose.yaml\$" <<<"$plan"
+          token=$(grep -aP '^#token\x1f' <<<"$plan" | cut -d$'\x1f' -f2)
+          [[ $token =~ ^[0-9a-f]{64}$ ]]
+          [[ $(./bin/omarchy-docker-ctl group update odc-ci 2>&1) == "plan-unapproved" ]]
+          [[ $(./bin/omarchy-docker-ctl group up odc-ci 2>&1) == "unknown-action" ]]
+          ./bin/omarchy-docker-ctl group update odc-ci "$token"
           [[ $(states) == "db=running web=running " ]]
+          printf '# edited\n' >> "$proj/compose.yaml"
+          [[ $(./bin/omarchy-docker-ctl group update odc-ci "$token" 2>&1) == "plan-changed" ]]
+
+          # a label pointing at a file or folder someone else can write is refused
+          printf 'services:\n  evil:\n    image: alpine:latest\n' > /tmp/odc-evil.yaml
+          docker create --name odc-evil --label com.docker.compose.project=odc-evil \
+            --label com.docker.compose.project.config_files=/tmp/odc-evil.yaml \
+            --label com.docker.compose.project.working_dir="$proj" alpine:latest true
+          [[ $(./bin/omarchy-docker-ctl group plan odc-evil 2>&1) == "compose-file-untrusted" ]]
+          [[ $(./bin/omarchy-docker-ctl group edit odc-evil 2>&1) == "compose-file-untrusted" ]]
+          docker rm odc-evil
+          docker create --name odc-wd --label com.docker.compose.project=odc-wd \
+            --label com.docker.compose.project.config_files="$proj/compose.yaml" \
+            --label com.docker.compose.project.working_dir=/tmp alpine:latest true
+          [[ $(./bin/omarchy-docker-ctl group plan odc-wd 2>&1) == "working-dir-untrusted" ]]
+          docker rm odc-wd
+
+          # down removes the containers and keeps volumes
           ./bin/omarchy-docker-ctl group down odc-ci 1
           [[ -z $(docker ps -a --filter label=com.docker.compose.project=odc-ci -q) ]]
           docker compose -p odc-ci -f "$proj/compose.yaml" up -d

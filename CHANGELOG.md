@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.1.0 - 2026-12-08
+
+Update no longer trusts paths read from container labels.
+
+- The Update confirmation lists the project folder and every compose and
+  env file it will run with, read first by the new helper call `group
+  plan`. Accepting runs exactly that set: `group update` takes the plan's
+  token (a hash of the paths and the files' contents) and refuses with
+  "files changed" if anything differs.
+- Compose files, env files and the project folder from labels are used only
+  when they, and the folder holding each file, are owned by you or root and
+  writable by no one else. Anything else (a file in `/tmp`, say) is refused,
+  for Edit and Folder too, instead of being opened or run.
+- IPC `updateGroup` now opens the popup and asks first, like `downGroup`.
+  `upGroup` and `pullGroup`, which ran compose without asking, are gone, as
+  are the helper's `group up` and `group pull`.
+
 ## 2.0.0 - 2026-12-01
 
 Now its own plugin, `io.github.leandrooricchio.docker` (was

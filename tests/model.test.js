@@ -357,6 +357,28 @@ assert.deepStrictEqual(Model.attentionChanges(after, after, {}), [])
 assert.strictEqual(Model.notificationText({ reason: "exited:1" }), "Exited with code 1")
 
 // translations: every worded string goes through tr, and every catalog
+// ---------------------------------------------------------------- parsePlan
+
+const tok = "a".repeat(64)
+const planText = ["dir\x1f/home/u/app", "file\x1f/home/u/app/compose.yaml", "file\x1f/home/u/app/compose.dev.yaml",
+  "env\x1f/home/u/app/.env.local", "#token\x1f" + tok, ""].join("\n")
+assert.deepStrictEqual(Model.parsePlan(planText, "app"), {
+  project: "app", dir: "/home/u/app",
+  files: ["/home/u/app/compose.yaml", "/home/u/app/compose.dev.yaml"],
+  envs: ["/home/u/app/.env.local"], token: tok
+})
+// Anything missing — token, folder, files — and nothing is offered.
+assert.strictEqual(Model.parsePlan(planText.replace(tok, "short"), "app"), null)
+assert.strictEqual(Model.parsePlan("dir\x1f/x\n#token\x1f" + tok, "app"), null)
+assert.strictEqual(Model.parsePlan("file\x1f/x/c.yaml\n#token\x1f" + tok, "app"), null)
+assert.strictEqual(Model.parsePlan(planText, ""), null)
+assert.strictEqual(Model.parsePlan(undefined, "app"), null)
+// The confirmation names every path it will use.
+const msg = Model.updateMessage(Model.parsePlan(planText, "app")).replace(/\u200b/g, "")
+for (const p of ["/home/u/app", "/home/u/app/compose.yaml", "/home/u/app/compose.dev.yaml", "/home/u/app/.env.local"])
+  assert.ok(msg.includes(p), "update message shows " + p)
+assert.ok(msg.startsWith("Update app?"))
+
 // carries every key the code asks for
 const fs = require("fs")
 const path = require("path")

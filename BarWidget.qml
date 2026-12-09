@@ -46,6 +46,11 @@ BarWidget {
   property string pendingRemove: ""
   // The same for `downGroup`: taking a project down asks first, always.
   property string pendingDown: ""
+  // And for `updateGroup`, which also has to show the files it will run.
+  property string pendingUpdate: ""
+  // What `group plan` said Update would run with (Model.parsePlan), handed
+  // to the panel to show in its confirmation; null otherwise.
+  property var updatePlan: null
 
   // Docker's disk use, read only while the panel's Disk section is open.
   property var disk: []
@@ -79,7 +84,7 @@ BarWidget {
   // assumed present.
   readonly property var mirroredProperties: ["bar", "settings", "rows", "stats",
     "statsNproc", "statsMemTotalBytes", "listError", "listTruncatedAt", "actionError",
-    "busyAction", "busyName", "busyGroup", "groupByProject", "pendingRemove", "pendingDown",
+    "busyAction", "busyName", "busyGroup", "groupByProject", "pendingRemove", "pendingDown", "pendingUpdate", "updatePlan",
     "disk", "diskLoading", "diskError"]
 
   function injectPanel() {
@@ -215,7 +220,7 @@ BarWidget {
 
   // The same single in-flight slot as runAction: a group action and a
   // container action never race each other either.
-  function runGroupAction(action, project) {
+  function runGroupAction(action, project, extraArg) {
     if (root.busyAction !== "") return "busy"
     root.busyAction = action
     root.busyGroup = project
@@ -223,6 +228,7 @@ BarWidget {
     root.injectPanel()
     var args = [root.ctlPath, "group", action, project]
     if (action === "stop" || action === "restart" || action === "down") args.push(String(root.stopTimeoutSec))
+    else if (extraArg !== undefined) args.push(String(extraArg))
     actionProc.command = args
     actionProc.running = true
     return "ok"
@@ -246,9 +252,43 @@ BarWidget {
   function startGroup(project) { return root.runGroupAction("start", project) }
   function stopGroup(project) { return root.runGroupAction("stop", project) }
   function restartGroup(project) { return root.runGroupAction("restart", project) }
-  function updateGroup(project) { return root.runGroupAction("update", project) }
-  function upGroup(project) { return root.runGroupAction("up", project) }
-  function pullGroup(project) { return root.runGroupAction("pull", project) }
+  // Runs only with the token of a plan the person was shown and accepted;
+  // the helper refuses if the files changed since.
+  function updateGroup(project, token) { return root.runGroupAction("update", project, token || "") }
+
+  // Step one of Update: ask the helper which folder, compose files and env
+  // files it would use. The panel shows them and asks before step two.
+  function planGroup(project) {
+    if (planProc.running) return "busy"
+    root.updatePlan = null
+    planProc.project = project
+    planProc.command = [root.ctlPath, "group", "plan", project]
+    planProc.running = true
+    return "ok"
+  }
+
+  function applyPlan(text, code, project) {
+    var plan = code === 0 ? Model.parsePlan(text, project) : null
+    root.actionError = plan ? "" : (code === 0 ? "group-plan-failed" : (Model.clean(text) || "group-plan-failed"))
+    root.updatePlan = plan
+    root.injectPanel()
+  }
+
+  function clearUpdatePlan() {
+    root.updatePlan = null
+    root.injectPanel()
+  }
+
+  function clearPendingUpdate() {
+    root.pendingUpdate = ""
+    root.injectPanel()
+  }
+
+  function requestUpdate(project) {
+    root.pendingUpdate = project
+    root.injectPanel()
+    root.open()
+  }
   function downGroup(project) { return root.runGroupAction("down", project) }
 
   function clearPendingDown() {
@@ -386,6 +426,20 @@ BarWidget {
   }
 
   Process {
+    id: planProc
+    property string project: ""
+    property string outText: ""
+    property string errText: ""
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: planProc.outText = text }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: planProc.errText = text }
+    onExited: function(code) {
+      root.applyPlan(code === 0 ? planProc.outText : planProc.errText, code, planProc.project)
+      planProc.outText = ""
+      planProc.errText = ""
+    }
+  }
+
+  Process {
     id: launchProc
     property string fallback: ""
     property string stderrText: ""
@@ -433,11 +487,10 @@ BarWidget {
     function startGroup(project: string): string { return root.startGroup(project) }
     function stopGroup(project: string): string { return root.stopGroup(project) }
     function restartGroup(project: string): string { return root.restartGroup(project) }
-    // Pull new images and recreate what changed (compose pull + up -d), or
-    // just one half of that.
-    function updateGroup(project: string): string { return root.updateGroup(project) }
-    function upGroup(project: string): string { return root.upGroup(project) }
-    function pullGroup(project: string): string { return root.pullGroup(project) }
+    // Pull new images and recreate what changed (compose pull + up -d).
+    // Like downGroup: opens the popup and asks first, listing the folder and
+    // files it will run with.
+    function updateGroup(project: string): void { root.requestUpdate(project) }
     // Like remove: puts the confirmation on screen, never acts outright.
     function downGroup(project: string): void { root.requestDown(project) }
     // Opens the project's compose files in the default editor.

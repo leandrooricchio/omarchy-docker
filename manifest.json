@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.leandrooricchio.docker",
   "name": "Docker",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "Leandro Oricchio",
   "license": "MIT",
   "description": "Docker in the bar: start, stop, restart, pause and remove containers; compose projects grouped, with whole-project start/stop/restart, update (pull + recreate), down, and their compose files or folder one click away; search; logs and a shell; live CPU/RAM; disk use with safe clean-up; notifications when a container fails. Translated, keyboard-driven. No privileges asked for.",

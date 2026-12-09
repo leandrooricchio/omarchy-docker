@@ -25,6 +25,16 @@
 # <project>` opens them in the user's editor, and `group folder <project>`
 # opens the directory holding the first of them in the file manager.
 #
+# `group plan <project>` prints what Update would run compose with, for the
+# panel to show before it asks:
+#   dir \x1f <project folder>
+#   file \x1f <compose file>      (one per file, in order)
+#   env \x1f <env file>           (one per file, if any)
+#   #token \x1f <sha256>
+# `group update <project> <token>` runs only if the plan it computes again
+# still has that token, which covers every path and every file's contents:
+# nothing other than what the person saw and accepted is ever run.
+#
 # Every read is capped before it is parsed, so a host with a pathological
 # number of containers (or one pathological name) cannot grow this
 # long-running call unboundedly.
@@ -117,6 +127,37 @@ capped_read() {
 
 container_state() {
   docker inspect --format '{{.State.Status}}' -- "$1" 2>/dev/null
+}
+
+# A compose label is free-form text that anything able to create a container
+# can set, so a path read from one proves nothing about whose file it is. A
+# path is used only when it, resolved, and the folder holding it are plainly
+# the user's: owned by them or by root, and writable by no one else (group
+# write only for the user's own primary group). That rules out a file
+# planted in /tmp or someone else's tree, and one that could be swapped
+# between being shown and being run. Prints the resolved path.
+#   $1 path   $2 f (regular readable file) or d (searchable folder)
+trusted_path() {
+  local path=$1 kind=$2 real
+  [[ $path == /* ]] || return 1
+  real=$(realpath -e -- "$path" 2>/dev/null) || return 1
+  if [[ $kind == d ]]; then
+    [[ -d $real && -r $real && -x $real ]] || return 1
+  else
+    [[ -f $real && -r $real ]] || return 1
+  fi
+  owned_by_user "$real" || return 1
+  [[ $kind == d ]] || owned_by_user "$(dirname -- "$real")" || return 1
+  printf '%s' "$real"
+}
+
+owned_by_user() {
+  local uid gid mode
+  read -r uid gid mode < <(stat -c '%u %g %a' -- "$1" 2>/dev/null) || return 1
+  [[ $uid == "$EUID" || $uid == 0 ]] || return 1
+  mode=$((8#$mode))
+  (( (mode & 8#002) == 0 )) || return 1
+  (( (mode & 8#020) == 0 )) || [[ $gid == "$(id -g)" && $uid == "$EUID" ]]
 }
 
 # --------------------------------------------------------------------- list
@@ -244,12 +285,13 @@ cmd_group() {
   require_docker
   # compose's own rule for a project name; anything else never came from it
   [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "no-project"
-  case "$action" in files | edit | folder) ;; *) mark_acted "project:$project" ;; esac
+  case "$action" in files | plan | edit | folder) ;; *) mark_acted "project:$project" ;; esac
 
   # Reading and opening the compose files, or the folder they are in, needs
   # neither compose nor a working directory.
   case "$action" in
     files) cmd_group_files "$project"; return ;;
+    plan) cmd_group_plan "$project"; return ;;
     edit) cmd_group_edit "$project"; return ;;
     folder) cmd_group_folder "$project"; return ;;
   esac
@@ -272,17 +314,18 @@ cmd_group() {
       [[ $timeout =~ ^[0-9]+$ ]] || timeout=$DEFAULT_STOP_TIMEOUT
       docker_do "group-down-failed" "${compose[@]}" down -t "$timeout"
       ;;
-    # These build containers from the compose files, so they need them —
-    # see compose_from_files.
-    pull | up | update)
+    # Builds containers from the compose files, so it needs them — and only
+    # the set the person was shown and accepted (`group plan`), passed back
+    # as its token. Anything that changed since, a path or a byte, refuses.
+    update)
+      local token=$timeout plan
+      [[ $token =~ ^[0-9a-f]{64}$ ]] || die "plan-unapproved"
+      plan=$(group_plan "$project") || exit 1
+      [[ $(plan_token "$plan") == "$token" ]] || die "plan-changed"
       local defined=()
-      compose_from_files "$project" defined || exit 1
-      if [[ $action == pull || $action == update ]]; then
-        docker_do "group-${action}-failed" "${defined[@]}" pull --quiet
-      fi
-      if [[ $action == up || $action == update ]]; then
-        docker_do "group-${action}-failed" "${defined[@]}" up -d
-      fi
+      compose_from_plan "$project" "$plan" defined
+      docker_do "group-update-failed" "${defined[@]}" pull --quiet
+      docker_do "group-update-failed" "${defined[@]}" up -d
       ;;
     *)
       die "unknown-action"
@@ -290,33 +333,68 @@ cmd_group() {
   esac
 }
 
-# A compose command that rebuilds the project the way it was brought up:
-# the same files (`group files`), run against the same project directory
-# compose recorded, so its .env, relative paths and build contexts resolve
-# as they did, plus any --env-file it was given that still exists. Without
-# the folder there is no telling what `up` would build, so it refuses.
-compose_from_files() {
-  local project=$1
-  local -n into=$2
-  local out
+# What Update would run compose with: the files from `group files`, the
+# project folder compose recorded (so its .env, relative paths and build
+# contexts resolve as they did), and any --env-file it was given that still
+# exists — every one of them through trusted_path. Without a trusted folder
+# there is no telling what `up` would build, so it refuses; an env file that
+# exists but is not trusted refuses too, rather than being quietly left out.
+group_plan() {
+  local project=$1 out
   out=$(cmd_group_files "$project") || return 1
 
-  local raw workdir="" envs=""
+  local raw workdir="" envs="" dir
   raw=$(capped_read 1 docker ps -a --filter "label=com.docker.compose.project=${project}" \
     --format "{{.Label \"com.docker.compose.project.working_dir\"}}${FS}{{.Label \"com.docker.compose.project.environment_file\"}}")
   IFS="$FS" read -r workdir envs <<<"$raw"
   [[ $workdir == /* && -d $workdir ]] || die "no-working-dir"
+  dir=$(trusted_path "$workdir" d) || die "working-dir-untrusted"
 
-  into=(env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME docker compose --ansi never --progress quiet
-    -p "$project" --project-directory "$workdir")
-  local file
-  while IFS= read -r file; do into+=(-f "$file"); done <<<"$out"
-  local parts=()
+  printf 'dir\x1f%s\n' "$dir"
+  local file real parts=()
+  while IFS= read -r file; do printf 'file\x1f%s\n' "$file"; done <<<"$out"
   IFS=, read -ra parts <<<"$envs"
   for file in "${parts[@]}"; do
-    [[ $file == /* && -f $file && -r $file ]] && into+=(--env-file "$file")
+    [[ $file == /* && -e $file ]] || continue
+    real=$(trusted_path "$file" f) || die "env-file-untrusted"
+    printf 'env\x1f%s\n' "$real"
   done
-  cd "$workdir" || die "no-working-dir"
+}
+
+# The plan's lines plus the contents of every file they name, hashed: the
+# token `group update` must be handed back.
+plan_token() {
+  local kind path
+  {
+    printf '%s\n' "$1"
+    while IFS="$FS" read -r kind path; do
+      [[ $kind == file || $kind == env ]] && sha256sum -- "$path"
+    done <<<"$1"
+  } | sha256sum | cut -c1-64
+}
+
+cmd_group_plan() {
+  local plan
+  plan=$(group_plan "$1") || exit 1
+  printf '%s\n' "$plan"
+  printf '#token\x1f%s\n' "$(plan_token "$plan")"
+}
+
+# The compose command for a plan, run from its folder.
+compose_from_plan() {
+  local project=$1 plan=$2
+  local -n into=$3
+  local kind path dir=""
+  into=(env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_ENV_FILES docker compose
+    --ansi never --progress quiet -p "$project")
+  while IFS="$FS" read -r kind path; do
+    case "$kind" in
+      dir) dir=$path; into+=(--project-directory "$path") ;;
+      file) into+=(-f "$path") ;;
+      env) into+=(--env-file "$path") ;;
+    esac
+  done <<<"$plan"
+  cd "$dir" || die "no-working-dir"
 }
 
 # The compose files a project was brought up with, as compose itself recorded
@@ -324,9 +402,10 @@ compose_from_files() {
 # absolute. Every container of the project carries it, and a project
 # recreated with a different set of files can carry more than one, so the
 # files are collected across all of them, in first-seen order, once each.
-# A label is free-form text anyone can set, so only an absolute path to a
-# readable regular file survives — one that was deleted since, or a
-# throwaway overlay in /tmp that is gone, is dropped rather than opened.
+# One that was deleted since, or a throwaway overlay in /tmp that is gone,
+# is dropped. One that exists but fails trusted_path refuses the whole
+# project: leaving it out would quietly change what the project is.
+# Paths come out resolved, so what is shown is exactly what is opened or run.
 cmd_group_files() {
   local project=$1
   local raw
@@ -338,7 +417,8 @@ cmd_group_files() {
   while IFS= read -r line; do
     IFS=, read -ra parts <<<"$line"
     for file in "${parts[@]}"; do
-      [[ $file == /* && -f $file && -r $file ]] || continue
+      [[ $file == /* && -e $file ]] || continue
+      file=$(trusted_path "$file" f) || die "compose-file-untrusted"
       [[ -n ${seen[$file]+set} ]] && continue
       seen["$file"]=1
       files+=("$file")

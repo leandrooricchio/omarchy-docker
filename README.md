@@ -132,14 +132,19 @@ An open project adds a row of its own:
 |---|---|
 | **✎ Edit** | open the compose files compose recorded for the project — the `com.docker.compose.project.config_files` label, base file and overlays together — in Omarchy's editor (`omarchy-launch-editor`; `xdg-open` opens the base file alone) |
 | **📁 Folder** | open the folder of the base compose file in Files (Nautilus, else `xdg-open`) — the project's folder on this machine, opened as you |
-| **Update** | after a confirmation, pull new images and recreate what changed: `docker compose pull` then `up -d`, with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus any `--env-file` it was brought up with that still exists. Services with only a `build:` are left to `up`. |
+| **Update** | pull new images and recreate what changed: `docker compose pull` then `up -d`, with the recorded files, from the recorded project folder (`com.docker.compose.project.working_dir`), so its `.env` and relative paths resolve as they did, plus any `--env-file` it was brought up with that still exists. The confirmation lists that folder and every compose and env file first, and only that exact set runs: if a path or a file's contents changed after you confirmed, Update refuses and asks again. Services with only a `build:` are left to `up`. |
 | **Down** | `docker compose -p <project> down`, behind a confirmation: containers and networks go, volumes and images stay — never `-v` |
 
 Update runs with the panel's environment, not the shell you ran `up` from:
 variables you exported by hand, or `--profile` flags, aren't there, so a
 project that depends on them is better updated from its own terminal.
 
-Edit, Folder and Update only use absolute paths to files that still exist.
+Edit, Folder and Update only use absolute paths to files that still exist
+and are plainly yours: the file, the folder it is in, and the project
+folder must be owned by you or root and writable by nobody else (group
+write only for your own primary group). A project whose recorded files
+fail that, such as an overlay in `/tmp`, is refused rather than run with
+some of its files left out.
 A project brought up by something other than `docker compose` (the
 Supabase CLI, say) records no files, so Update says the compose file is
 missing; Down still works, since it only needs the label.
@@ -254,7 +259,7 @@ omarchy-shell io.github.leandrooricchio.docker refresh            # refresh the 
 omarchy-shell io.github.leandrooricchio.docker start|stop|restart <name>
 omarchy-shell io.github.leandrooricchio.docker pause|unpause|kill <name>
 omarchy-shell io.github.leandrooricchio.docker startGroup|stopGroup|restartGroup <project>
-omarchy-shell io.github.leandrooricchio.docker updateGroup|upGroup|pullGroup <project>
+omarchy-shell io.github.leandrooricchio.docker updateGroup <project> # opens the popup, shows its files and asks first
 omarchy-shell io.github.leandrooricchio.docker downGroup <project>   # opens the popup and asks first
 omarchy-shell io.github.leandrooricchio.docker editGroup <project>   # opens its compose files in your editor
 omarchy-shell io.github.leandrooricchio.docker openGroupFolder <project>  # opens their folder in Files
@@ -264,10 +269,10 @@ omarchy-shell io.github.leandrooricchio.docker shell <name>       # opens a term
 ```
 
 Actions answer `ok`, or `busy` while another action is still running —
-one runs at a time. `updateGroup`, `upGroup` and `pullGroup` run straight
-away, for scripts. `remove` and `downGroup` never skip the confirmation
-dialog: they put the popup on screen and ask, exactly like a click, so a
-keybinding can't delete anything without a second step either.
+one runs at a time. `remove`, `downGroup` and `updateGroup` never skip the
+confirmation dialog: they put the popup on screen and ask, exactly like a
+click, so a keybinding can't delete or rebuild anything without a second
+step either.
 
 In `~/.config/hypr/bindings.conf`:
 
@@ -323,11 +328,19 @@ Set these on the widget's entry in `~/.config/omarchy/shell.json`.
   `docker rm` for `created`, `exited` or `dead` containers only; Down never
   removes volumes; clean-up removes only dangling images and cache and
   stopped containers, never volumes. Each asks first in the panel, in a
-  dialog that starts on Cancel, and `remove` and `downGroup` ask over IPC
-  too.
-- **Edit, Folder and Update only use what compose recorded.** Those labels
-  are free-form text anyone can set, so only absolute paths to existing
-  regular files and folders are used — as arguments, never through a shell.
+  dialog that starts on Cancel, and `remove`, `downGroup` and
+  `updateGroup` ask over IPC too.
+- **Edit, Folder and Update only use what compose recorded, and only when
+  it is yours.** Those labels are free-form text anything that can create a
+  container can set, so a readable path proves nothing. Only absolute paths
+  to existing files and folders owned by you or root and writable by no one
+  else are used — resolved, as arguments, never through a shell.
+- **Update runs only what you approved.** Before it asks, the helper works
+  out the project folder, compose files and env files it would use
+  (`group plan`), and the confirmation shows every one of them. Accepting
+  hands back a token, a hash of those paths and the files' contents; the
+  helper computes it again and refuses if anything changed, so compose
+  never runs with a file you were not shown.
 - **Nothing written to disk.** The panel keeps its state in memory. The one
   thing it writes is small marker files under `$XDG_RUNTIME_DIR` (memory,
   cleared at logout): one per notification sent and one per container or
