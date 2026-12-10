@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/leandrooricchio/omarchy-docker/security/advisories/new
+    about: Report a vulnerability privately.
+  - name: Problem with Omarchy itself
+    url: https://github.com/omacom/omarchy/issues
+    about: For bugs that also happen with this plugin disabled.

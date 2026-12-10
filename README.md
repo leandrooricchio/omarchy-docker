@@ -472,6 +472,13 @@ helper against a real docker daemon: list, stats, restart, stop and remove
 a container; stop, start, restart, update and take down a compose project;
 find its compose files; read disk use and refuse to prune volumes.
 
+## Contributing
+
+Found a bug or have an idea? [Open an issue](https://github.com/leandrooricchio/omarchy-docker/issues/new/choose). To
+send a change, read [CONTRIBUTING.md](CONTRIBUTING.md) first: every change
+goes through a pull request. Report security problems
+[privately](https://github.com/leandrooricchio/omarchy-docker/security/advisories/new).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
