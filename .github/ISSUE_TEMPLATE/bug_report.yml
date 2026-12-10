@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in Docker does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting. English or Portuguese, either is fine. Please do not report security problems here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: And what did you expect instead? A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. Open the popup
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version
+      description: "The `version` in `~/.config/omarchy/plugins/io.github.leandrooricchio.docker/manifest.json`."
+    validations:
+      required: true
+  - type: input
+    id: omarchy-version
+    attributes:
+      label: Omarchy version
+      description: The output of `omarchy version`.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "`docker version` and `docker compose version`"
+      placeholder: "Client: Docker Engine ..."
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "The output of `journalctl --user -b | grep -i io.github.leandrooricchio.docker`. Remove anything private."
+      render: text
